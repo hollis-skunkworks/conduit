@@ -167,3 +167,18 @@ func TestCodexPostOutcomeKeepsNoOutput(t *testing.T) {
 		t.Fatalf("%s", b)
 	}
 }
+
+func TestCodexNeverGetsABareAllow(t *testing.T) {
+	c, _ := ParseCall("codex", []byte(`{"tool_name":"Bash","tool_input":{"command":"ls"}}`))
+	out, err := c.Encode(Reply{Decision: hooks.DecisionAllow, Context: "approved"})
+	if err != nil || strings.Contains(string(out), "permissionDecision") || !strings.Contains(string(out), "approved") {
+		t.Fatalf("%s %v", out, err)
+	}
+	if bare, _ := c.Encode(Reply{Decision: hooks.DecisionAllow}); bare != nil {
+		t.Fatalf("%s", bare)
+	}
+	out, _ = c.Encode(Reply{Decision: hooks.DecisionAllow, Rewrite: "x"})
+	if !strings.Contains(string(out), `"allow"`) {
+		t.Fatalf("a rewrite keeps allow: %s", out)
+	}
+}
