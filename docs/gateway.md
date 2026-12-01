@@ -130,14 +130,20 @@ are reported in the publication result until the Registry registers drafts for t
 
 ## Approvals (critical tier)
 
-**Request context for the policy engine** (draft, `conduit.context/1-draft`, agreed on CW-20261201-0036 before it is
-frozen). Every `command_run` carries `requested.constraints.context`:
-- run, gate event, harness, session, agent, seat and role (from the planted `CONDUIT_SEAT` and `CONDUIT_ROLE`), boundary;
-- cwd and workspace kind (`scratch`, `worktree`, `seat-work`, `repo`, `home`, `other`) with the git root and branch;
-- per segment: its tool, effect, tier, Registry state and matched rules, the paths it writes or deletes (with whether they
-  are inside the cwd or git root and tracked by git), the git refs it creates, deletes or pushes, and the remote;
-- provenance for each path and ref from Conduit's own records: did this session or this seat create it earlier (a write,
-  `touch`, `mkdir`, `cp`, `git clone` or `worktree add`; a branch from `switch -c`, `checkout -b` or `branch <name>`).
+**Request context for the policy engine** (`request-context/v1`, the shape the Gatecrasher policy-engine builder proposed
+and Conduit agreed on CW-20261201-0037). Every `command_run` carries it in `requested.constraints.context` until
+Gatecrasher ships its top-level `context` field. It is covered by the request digest.
+- `run_id`, `session_id`, `agent` `{id, seat, harness, role}` (seat and role from the planted `CONDUIT_SEAT` and
+  `CONDUIT_ROLE`; the agent id is the seat, or `harness:session` when none), `cwd`;
+- `workspace` `{root, repo, branch, worktree, worktree_owner_run}`;
+- `segments[]`: `{tool_id, effects[], flags[] (names only), paths[], resources[]}`:
+  - each path is `{path, op: read|write|delete|exec, area: tmp|scratch|worktree|workspace|other, created_by?}`. Paths are
+    absolute and resolved; a path only known at run time is `""`, which never satisfies an ownership rule;
+  - each resource is a branch or worktree `{kind, id, op, created_by?}`;
+- `created_by` `{agent, run_id, at}` is set only when Conduit's own gate-event history shows the same agent created the path
+  or ref: a write, `touch`, `mkdir`, `cp`, `git clone` or `worktree add`; a branch from `switch -c`, `checkout -b` or
+  `branch <name>`;
+- `evidence[]` (pointers Gatecrasher verifies itself) is empty for now.
 
 The first submit's exact request is stored with the run, so a resumed approval resubmits it unchanged.
 

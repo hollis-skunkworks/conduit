@@ -14,68 +14,72 @@ import (
 	"github.com/hollis-labs/tools/conduit/internal/store"
 )
 
-// ContextSchema names the request context Conduit sends Gatecrasher's policy engine.
-// It is a draft until the policy-engine builder agrees it (CW-20261201-0036).
-const ContextSchema = "conduit.context/1-draft"
+// ContextVersion names the request context Conduit sends Gatecrasher's policy engine,
+// in the shape the policy-engine builder proposed and Conduit agreed (CW-20261201-0037).
+const ContextVersion = "request-context/v1"
 
 // provenanceWindow is how far back Conduit's history is searched for who created what.
 const provenanceWindow = 7 * 24 * time.Hour
 
-// Provenance says whether Conduit's own records show this session or seat created a
-// path or ref. It is evidence from the gate-event history, not the agent's claim.
-type Provenance struct {
-	CreatedInSession bool   `json:"created_in_session"`
-	CreatedBySeat    bool   `json:"created_by_seat"`
-	Event            string `json:"event,omitempty"`
-	At               string `json:"at,omitempty"`
+// CreatedBy is set only when Conduit's own records prove the agent created the
+// path or resource; absent means unknown.
+type CreatedBy struct {
+	Agent string `json:"agent"`
+	RunID string `json:"run_id"`
+	At    string `json:"at"`
 }
 
 type ctxPath struct {
-	gateway.PathTouch
-	InsideCwd     bool       `json:"inside_cwd"`
-	InsideGitRoot bool       `json:"inside_git_root"`
-	TrackedByGit  bool       `json:"tracked_by_git"`
-	Provenance    Provenance `json:"provenance"`
+	Path      string     `json:"path"` // absolute and resolved; "" when only known at run time
+	Op        string     `json:"op"`   // read, write, delete, exec
+	Area      string     `json:"area"` // tmp, scratch, worktree, workspace, other
+	CreatedBy *CreatedBy `json:"created_by,omitempty"`
 }
 
-type ctxRef struct {
-	gateway.RefTouch
-	Provenance Provenance `json:"provenance"`
-}
-
-type ctxRemote struct {
-	Name    string `json:"name"`
-	URLKind string `json:"url_kind"` // local-path, ssh, https, unknown
-	Host    string `json:"host,omitempty"`
+type ctxResource struct {
+	Kind      string     `json:"kind"` // branch, worktree, ...
+	ID        string     `json:"id"`
+	Op        string     `json:"op"`
+	CreatedBy *CreatedBy `json:"created_by,omitempty"`
 }
 
 type ctxSegment struct {
-	gateway.SegmentDecision
-	Registry string     `json:"registry,omitempty"`
-	Rules    []string   `json:"rules,omitempty"`
-	Paths    []ctxPath  `json:"paths,omitempty"`
-	Refs     []ctxRef   `json:"refs,omitempty"`
-	Remote   *ctxRemote `json:"remote,omitempty"`
+	ToolID    string        `json:"tool_id"`
+	Effects   []string      `json:"effects"`
+	Flags     []string      `json:"flags"`
+	Paths     []ctxPath     `json:"paths"`
+	Resources []ctxResource `json:"resources"`
 }
 
-// RequestContext is what a command_run approval request carries for the policy engine.
+// RequestContext is request-context/v1.
 type RequestContext struct {
-	Schema    string `json:"schema"`
+	Version   string `json:"version"`
 	RunID     string `json:"run_id"`
-	GateEvent string `json:"gate_event,omitempty"`
-	Harness   string `json:"harness,omitempty"`
-	Session   string `json:"session,omitempty"`
-	Agent     string `json:"agent,omitempty"`
-	Seat      string `json:"seat,omitempty"`
-	Role      string `json:"role,omitempty"`
-	Boundary  string `json:"boundary"`
+	SessionID string `json:"session_id"`
+	Agent     struct {
+		ID      string `json:"id"`
+		Seat    string `json:"seat"`
+		Harness string `json:"harness"`
+		Role    string `json:"role"`
+	} `json:"agent"`
 	Cwd       string `json:"cwd"`
 	Workspace struct {
-		Kind      string `json:"kind"` // scratch, worktree, seat-work, repo, home, other
-		GitRoot   string `json:"git_root,omitempty"`
-		GitBranch string `json:"git_branch,omitempty"`
+		Root             string `json:"root"`
+		Repo             string `json:"repo"`
+		Branch           string `json:"branch"`
+		Worktree         string `json:"worktree"`
+		WorktreeOwnerRun string `json:"worktree_owner_run"`
 	} `json:"workspace"`
 	Segments []ctxSegment `json:"segments"`
+	Evidence []any        `json:"evidence"`
+}
+
+// agentID names an agent for provenance: its seat when planted, else its harness session.
+func agentID(e *store.GateEvent) string {
+	if e.Seat != "" {
+		return e.Seat
+	}
+	return e.Harness + ":" + e.Session
 }
 
 func git(dir string, args ...string) string {
@@ -96,21 +100,20 @@ func under(p, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
-// workspaceKind classifies a working directory.
-func workspaceKind(cwd, gitRoot string) string {
+// area classifies a path against the agent's own roots.
+func area(p, cwd, root, worktree, seat string) string {
 	tmp := filepath.Clean(os.TempDir())
 	switch {
-	case under(cwd, tmp) || under(cwd, "/tmp") || under(cwd, "/private/tmp"):
+	case p == "":
+		return "other"
+	case under(p, tmp) || under(p, "/tmp") || under(p, "/private/tmp"):
+		return "tmp"
+	case seat != "" && under(p, filepath.Join("/srv/data/agent-system/work", seat)):
 		return "scratch"
-	case gitRoot != "" && isFile(filepath.Join(gitRoot, ".git")):
+	case worktree != "" && (p == worktree || under(p, worktree)):
 		return "worktree"
-	case strings.HasPrefix(cwd, "/srv/data/agent-system/work/"):
-		return "seat-work"
-	case gitRoot != "":
-		return "repo"
-	}
-	if h, err := os.UserHomeDir(); err == nil && under(cwd, h) {
-		return "home"
+	case p == cwd || under(p, cwd) || under(p, root):
+		return "workspace"
 	}
 	return "other"
 }
@@ -120,17 +123,11 @@ func isFile(p string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-// history is the gate events provenance is read from.
-type history struct {
-	session []*store.GateEvent
-	seat    []*store.GateEvent
-}
-
-// created reports whether an earlier event created or wrote path p (or a directory
-// containing it), or created branch b.
-func created(evs []*store.GateEvent, before time.Time, match func(e *store.GateEvent, seg *cmdparse.Segment) bool) (*store.GateEvent, bool) {
+// created returns the earliest earlier event in evs, of the same agent, that
+// created or wrote what match accepts.
+func created(evs []*store.GateEvent, before time.Time, agent string, match func(e *store.GateEvent, seg *cmdparse.Segment) bool) *CreatedBy {
 	for _, e := range evs {
-		if !e.At.Before(before) || e.Action == string(gateway.Deny) || e.Action == string(gateway.Split) {
+		if !e.At.Before(before) || agentID(e) != agent || e.Action == string(gateway.Deny) || e.Action == string(gateway.Split) || e.Action == string(gateway.Approve) && e.RunID == "" {
 			continue
 		}
 		var o gateway.Outcome
@@ -140,140 +137,119 @@ func created(evs []*store.GateEvent, before time.Time, match func(e *store.GateE
 		p := cmdparse.Parse(e.Command)
 		for i := range p.Segments {
 			if match(e, &p.Segments[i]) {
-				return e, true
+				run := e.RunID
+				if run == "" {
+					run = "gate:" + e.ID
+				}
+				return &CreatedBy{Agent: agentID(e), RunID: run, At: e.At.UTC().Format(time.RFC3339)}
 			}
 		}
 	}
-	return nil, false
+	return nil
 }
 
-func pathProvenance(h history, before time.Time, path string) Provenance {
-	var pv Provenance
-	if path == gateway.DynamicPath {
-		return pv
+func pathCreatedBy(evs []*store.GateEvent, before time.Time, agent, path string) *CreatedBy {
+	if path == "" {
+		return nil
 	}
-	match := func(e *store.GateEvent, seg *cmdparse.Segment) bool {
+	return created(evs, before, agent, func(e *store.GateEvent, seg *cmdparse.Segment) bool {
 		for _, t := range gateway.TouchedPaths(seg, e.Cwd) {
-			if (t.Op == gateway.OpCreate || t.Op == gateway.OpWrite) && (t.Path == path || under(path, t.Path)) {
+			if (t.Op == gateway.OpCreate || t.Op == gateway.OpWrite) && t.Path != gateway.DynamicPath && (t.Path == path || under(path, t.Path)) {
 				return true
 			}
 		}
 		return false
-	}
-	if e, ok := created(h.session, before, match); ok {
-		pv.CreatedInSession, pv.Event, pv.At = true, e.ID, e.At.UTC().Format(time.RFC3339)
-	}
-	if e, ok := created(h.seat, before, match); ok {
-		pv.CreatedBySeat = true
-		if pv.Event == "" {
-			pv.Event, pv.At = e.ID, e.At.UTC().Format(time.RFC3339)
-		}
-	}
-	return pv
+	})
 }
 
-func refProvenance(h history, before time.Time, name, gitRoot string) Provenance {
-	var pv Provenance
+func refCreatedBy(evs []*store.GateEvent, before time.Time, agent, name, root string) *CreatedBy {
 	if name == "" {
-		return pv
+		return nil
 	}
-	match := func(e *store.GateEvent, seg *cmdparse.Segment) bool {
+	return created(evs, before, agent, func(e *store.GateEvent, seg *cmdparse.Segment) bool {
 		for _, r := range gateway.TouchedRefs(seg) {
-			if r.Op == "create" && r.Name == name && (gitRoot == "" || under(e.Cwd, gitRoot) || e.Cwd == gitRoot) {
+			if r.Op == "create" && r.Name == name && (root == "" || e.Cwd == root || under(e.Cwd, root)) {
 				return true
 			}
 		}
 		return false
-	}
-	if e, ok := created(h.session, before, match); ok {
-		pv.CreatedInSession, pv.Event, pv.At = true, e.ID, e.At.UTC().Format(time.RFC3339)
-	}
-	if e, ok := created(h.seat, before, match); ok {
-		pv.CreatedBySeat = true
-		if pv.Event == "" {
-			pv.Event, pv.At = e.ID, e.At.UTC().Format(time.RFC3339)
-		}
-	}
-	return pv
+	})
 }
 
-func remoteOf(gitRoot, name string) *ctxRemote {
-	if name == "" {
-		name = "origin"
-	}
-	r := &ctxRemote{Name: name, URLKind: "unknown"}
-	u := git(gitRoot, "remote", "get-url", name)
-	switch {
-	case u == "":
-	case strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://"):
-		r.URLKind = "https"
-		r.Host = strings.SplitN(strings.SplitN(u, "://", 2)[1], "/", 2)[0]
-	case strings.Contains(u, "@") || strings.HasPrefix(u, "ssh://"):
-		r.URLKind = "ssh"
-		h := strings.TrimPrefix(u, "ssh://")
-		if i := strings.Index(h, "@"); i >= 0 {
-			h = h[i+1:]
-		}
-		r.Host = strings.SplitN(strings.SplitN(h, ":", 2)[0], "/", 2)[0]
-	default:
-		r.URLKind = "local-path"
-	}
-	return r
-}
+var pathOps = map[string]string{gateway.OpDelete: "delete", gateway.OpWrite: "write", gateway.OpCreate: "write", gateway.OpMove: "write", gateway.OpChmod: "write"}
 
-// requestContext builds the policy-engine context of a gateway run from Conduit's
-// own records: the run, the gate event that led to it, and the session's and seat's
-// earlier gate events.
+// requestContext builds request-context/v1 for a gateway run from Conduit's own
+// records: the run, the gate event that led to it, and the agent's earlier gate
+// events (its seat's, or its session's when it has no seat).
 func (s *Service) requestContext(run *store.Run) map[string]any {
-	rc := RequestContext{Schema: ContextSchema, RunID: run.ID, Boundary: "conduit", Cwd: run.Cwd, Session: run.Session}
+	rc := RequestContext{Version: ContextVersion, RunID: run.ID, SessionID: run.Session, Cwd: filepath.Clean(run.Cwd), Evidence: []any{}}
 	at := run.CreatedAt
 	var ev *store.GateEvent
 	if id, ok := strings.CutPrefix(run.Parent, "gate:"); ok && s.store != nil {
 		if e, err := s.store.GateEvent(id); err == nil {
 			ev = e
-			rc.GateEvent, rc.Harness, rc.Session, rc.Agent, rc.Seat, rc.Role = e.ID, e.Harness, e.Session, e.Agent, e.Seat, e.Role
-			if strings.HasPrefix(e.Sandbox, "harness:") {
-				rc.Boundary = "harness"
-			}
+			rc.SessionID = e.Session
+			rc.Agent.ID, rc.Agent.Seat, rc.Agent.Harness, rc.Agent.Role = agentID(e), e.Seat, e.Harness, e.Role
 			at = e.At
 		}
 	}
-	gitRoot := git(run.Cwd, "rev-parse", "--show-toplevel")
-	rc.Workspace.Kind = workspaceKind(run.Cwd, gitRoot)
-	rc.Workspace.GitRoot = gitRoot
-	if gitRoot != "" {
-		rc.Workspace.GitBranch = git(run.Cwd, "rev-parse", "--abbrev-ref", "HEAD")
+	root := git(run.Cwd, "rev-parse", "--show-toplevel")
+	rc.Workspace.Repo = root
+	rc.Workspace.Root = root
+	if root == "" {
+		rc.Workspace.Root = rc.Cwd
 	}
-	var h history
+	if root != "" {
+		rc.Workspace.Branch = git(run.Cwd, "rev-parse", "--abbrev-ref", "HEAD")
+		if isFile(filepath.Join(root, ".git")) { // a linked worktree
+			rc.Workspace.Worktree = root
+		}
+	}
+	var hist []*store.GateEvent
 	if ev != nil && s.store != nil {
-		h.session, _ = s.store.SessionEvents(ev.Harness, ev.Session, at.Add(-provenanceWindow))
-		h.seat, _ = s.store.SeatEvents(ev.Seat, at.Add(-provenanceWindow))
+		if ev.Seat != "" {
+			hist, _ = s.store.SeatEvents(ev.Seat, at.Add(-provenanceWindow))
+		} else {
+			hist, _ = s.store.SessionEvents(ev.Harness, ev.Session, at.Add(-provenanceWindow))
+		}
 	}
-	p, gd := s.GateCheck(run.Command)
+	if rc.Workspace.Worktree != "" {
+		if cb := pathCreatedBy(hist, at, rc.Agent.ID, rc.Workspace.Worktree); cb != nil {
+			rc.Workspace.WorktreeOwnerRun = cb.RunID
+		}
+	}
+	p, _ := s.GateCheck(run.Command)
 	for i := range p.Segments {
 		seg := &p.Segments[i]
-		cs := ctxSegment{}
-		if i < len(gd.Segments) {
-			cs.SegmentDecision = gd.Segments[i]
-		}
-		if i < len(gd.Views) {
-			cs.Registry, cs.Rules = gd.Views[i].State, gd.Views[i].Rules
+		cs := ctxSegment{ToolID: seg.Tool, Effects: []string{string(seg.Effect)}, Flags: []string{}, Paths: []ctxPath{}, Resources: []ctxResource{}}
+		for _, f := range seg.Flags {
+			name, _, _ := strings.Cut(f, "=")
+			cs.Flags = append(cs.Flags, name)
 		}
 		for _, t := range gateway.TouchedPaths(seg, run.Cwd) {
-			cp := ctxPath{PathTouch: t, InsideCwd: under(t.Path, run.Cwd) || t.Path == run.Cwd, InsideGitRoot: under(t.Path, gitRoot)}
-			if cp.InsideGitRoot && t.Path != gateway.DynamicPath {
-				cp.TrackedByGit = git(gitRoot, "ls-files", "--error-unmatch", "--", t.Path) != ""
+			path := t.Path
+			if path == gateway.DynamicPath {
+				path = "" // only known at run time: never satisfies an ownership rule
+			} else if strings.HasPrefix(path, "~") {
+				if h, err := os.UserHomeDir(); err == nil {
+					path = filepath.Join(h, strings.TrimPrefix(path, "~"))
+				}
 			}
-			cp.Provenance = pathProvenance(h, at, t.Path)
-			cs.Paths = append(cs.Paths, cp)
+			cs.Paths = append(cs.Paths, ctxPath{Path: path, Op: pathOps[t.Op], Area: area(path, rc.Cwd, root, rc.Workspace.Worktree, rc.Agent.Seat),
+				CreatedBy: pathCreatedBy(hist, at, rc.Agent.ID, path)})
 		}
 		for _, r := range gateway.TouchedRefs(seg) {
-			if r.Name == "" && rc.Workspace.GitBranch != "" && rc.Workspace.GitBranch != "HEAD" {
-				r.Name = rc.Workspace.GitBranch
+			name := r.Name
+			if name == "" && rc.Workspace.Branch != "" && rc.Workspace.Branch != "HEAD" {
+				name = rc.Workspace.Branch
 			}
-			cs.Refs = append(cs.Refs, ctxRef{RefTouch: r, Provenance: refProvenance(h, at, r.Name, gitRoot)})
-			if r.Op == "push" || r.Op == "force-push" || r.Op == "delete" {
-				cs.Remote = remoteOf(gitRoot, r.Remote)
+			cs.Resources = append(cs.Resources, ctxResource{Kind: "branch", ID: name, Op: r.Op, CreatedBy: refCreatedBy(hist, at, rc.Agent.ID, name, root)})
+		}
+		if seg.Bin == "git" && seg.Sub == "worktree" {
+			for _, t := range gateway.TouchedPaths(seg, run.Cwd) {
+				if t.Op == gateway.OpCreate {
+					cs.Resources = append(cs.Resources, ctxResource{Kind: "worktree", ID: t.Path, Op: "create"})
+				}
 			}
 		}
 		rc.Segments = append(rc.Segments, cs)
