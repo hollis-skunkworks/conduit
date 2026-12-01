@@ -81,3 +81,20 @@ func TestAntigravityWriteProvenance(t *testing.T) {
 		t.Fatalf("%+v", w)
 	}
 }
+
+func TestAntigravityWriteFileLive(t *testing.T) {
+	// the payload shape agy 1.x sent in a live session (contents elided)
+	raw := `{"hookEventName":"PostToolUse","conversationId":"c2","cwd":"/w","error":"","toolCall":{"name":"write_file","id":"t2","args":{"Content":"hello","Path":"/tmp/x/x.md"}}}`
+	c, err := ParseCall("agy", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := c.Writes(); len(w) != 1 || w[0].Path != "/tmp/x/x.md" || w[0].Op != WriteChange {
+		t.Fatalf("%+v", w)
+	}
+	raw = `{"hookEventName":"PostToolUse","conversationId":"c2","cwd":"/w","error":"","toolCall":{"name":"delete_file","id":"t3","args":{"Path":"/tmp/x/x.md"}}}`
+	c, _ = ParseCall("agy", []byte(raw))
+	if w := c.Writes(); len(w) != 1 || w[0].Op != WriteDelete {
+		t.Fatalf("delete %+v", w)
+	}
+}
