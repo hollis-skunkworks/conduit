@@ -21,6 +21,10 @@ import (
 	"github.com/hollis-labs/tools/conduit/internal/store"
 )
 
+// HookWaitCap bounds how long a harness-boundary hook holds a call for the owner's
+// decision: below the planted hook timeout (600s), so the hook always answers itself.
+const HookWaitCap = 8 * time.Minute
+
 // PolicyModeGateway marks a run submitted through the gateway: its policy is
 // the gateway policy and its tier decides whether it may run confined without
 // a person.
@@ -238,7 +242,10 @@ func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eve
 	if err != nil {
 		return deny("conduit: critical tier, and the approval request could not be filed: " + s.text(err.Error(), 300) + ". It was not run.")
 	}
-	run, err = s.awaitDecision(ctx, run.ID, g.Wait, nil)
+	// The hook must answer before the harness gives up on it (Codex fails open on a hook
+	// timeout; the planted timeout is 600s), so the wait inside a hook is capped.
+	wait := min(g.Wait, HookWaitCap)
+	run, err = s.awaitDecision(ctx, run.ID, wait, nil)
 	apr, _ := s.store.GateApproval(run.ID)
 	switch {
 	case err == nil && run.State == store.StateApproved:

@@ -208,6 +208,14 @@ func (c *Call) Encode(r Reply) ([]byte, error) {
 		if c.Harness == Codex && r.Decision == hooks.DecisionAsk {
 			return nil, errors.New("codex has no ask decision")
 		}
+		if c.Harness == Codex && r.Decision == hooks.DecisionAllow && r.Rewrite == "" {
+			// Codex accepts allow only with updatedInput; a bare allow counts as a failed
+			// hook (and Codex fails open). Leave the decision to Codex, keep the context.
+			if r.Context == "" {
+				return nil, nil
+			}
+			return json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PreToolUse", "additionalContext": r.Context}})
+		}
 		o := map[string]any{"hookEventName": "PreToolUse", "permissionDecision": dec}
 		if r.Context != "" {
 			o["additionalContext"] = r.Context
