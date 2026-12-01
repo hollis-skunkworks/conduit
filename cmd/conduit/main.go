@@ -236,6 +236,7 @@ var forwarded = []struct{ name, short string }{
 	{"paths", "Where data lives"},
 	{"hook", "Harness hook: decide a shell call (stdin) for claude, codex, gemini or antigravity; `hook install` prints the config"},
 	{"gate", "Gateway dry run: tier, action and sandbox for a command"},
+	{"gate-report", "Gateway traffic per seat: verdicts, approvals, budget hits, fail-closed answers"},
 	{"await", "Wait for the owner's Gatecrasher decision on a pending gateway run, then run it"},
 	{"effects", "Export the built-in effect tables as a Registry prior"},
 	{"registry", "Registry snapshot (refresh, status) and observations (observe)"},
