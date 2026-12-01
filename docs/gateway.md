@@ -242,6 +242,12 @@ each command as its own run, so the per-command tier and sandbox apply, rather t
   too: verified live, `permissions.deny: ["command(*)"]` blocks `run_command`. That also blocks the hook's rewritten
   commands, so on a gateway seat the hook itself is the checkpoint, and it fails closed. Codex and Gemini CLI have no
   confirmed off switch.
+- **Antigravity and SSH sessions.** agy skips its keyring login whenever `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY`
+  is set, and falls back to interactive OAuth, so `agy -p` "asks for authentication" over ssh even though the owner is
+  logged in. For automation launched over ssh (canaries, tests), run
+  `env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY -u SSH_AUTH_SOCK agy ...`. Planted seats launch from the systemd seat host
+  without these variables and are unaffected. Neither the planter nor Conduit's agy hook depends on the SSH environment:
+  the hook runs as agy's child with whatever environment agy has.
 - Antigravity hook input carries plain strings (verified live). The adapter also accepts JSON-encoded values, as seen in
   conversation logs.
 - Codex fails open if a hook crashes or times out. Codex also skips untrusted user hooks silently, which the planter's
