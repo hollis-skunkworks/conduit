@@ -114,6 +114,11 @@ func (e *env) do(method, path, who string, body any) (int, map[string]any) {
 		req.Header.Set("X-Test-Principal", who)
 	}
 	resp, err := noKeepAlive.Do(req)
+	if err != nil && rd != nil && (strings.Contains(err.Error(), "broken pipe") || strings.Contains(err.Error(), "connection reset")) {
+		// The server answered (413) and closed before the client finished writing an oversized body; macOS
+		// surfaces that as a write error instead of the response.
+		return http.StatusRequestEntityTooLarge, nil
+	}
 	if err != nil {
 		e.t.Fatal(err)
 	}

@@ -34,8 +34,8 @@ var (
 // stateless commands never touch the database; writers may create it; every other command word that is a command of
 // the tree only reads an existing one.
 var (
-	stateless = []string{"check", "parse", "runbooks", "init", "paths", "approve", "reject"}
-	writers   = []string{"run", "cancel", "reap"}
+	stateless = []string{"check", "parse", "runbooks", "init", "paths", "approve", "reject", "gate", "effects"}
+	writers   = []string{"run", "cancel", "reap", "hook", "await", "registry"}
 )
 
 // plan decides, from the command line, which modules to start and what may be created. Only `serve`, `migrate-legacy`,

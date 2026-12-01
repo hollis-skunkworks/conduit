@@ -58,6 +58,8 @@ type Result struct {
 	ScrubbedEnv    []string // names removed from the environment
 	Sandbox        string   // profile the command ran under, "" if none
 	SandboxErr     string   // set when a required sandbox could not be applied; the command did not run
+	// Violations estimates what the sandbox refused (see Violations), by class.
+	Violations map[string]int
 }
 
 // OK reports a clean exit.
@@ -206,6 +208,7 @@ func Run(ctx context.Context, sp Spec) (res *Result, err error) {
 	res.Stdout, res.Stderr = out.buf.Bytes(), errc.buf.Bytes()
 	res.StdoutBytes, res.StderrBytes = out.total, errc.total
 	res.Truncated = out.total > int64(limit) || errc.total > int64(limit)
+	res.Violations = Violations(res)
 	return res, nil
 }
 

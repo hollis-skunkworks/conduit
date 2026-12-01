@@ -108,7 +108,9 @@ func builtinDeny(c *cmdparse.Parsed, i int, s *cmdparse.Segment) (Verdict, strin
 	// curl | sh: a network fetch piped straight into an interpreter.
 	if i > 0 && s.Op == "|" && interpreters[s.Bin] && s.Depth == c.Segments[i-1].Depth {
 		prev := &c.Segments[i-1]
-		if prev.Effect == cmdparse.EffectNetwork && (prev.Bin == "curl" || prev.Bin == "wget" || prev.Bin == "nc") {
+		// Keyed on the program, not its effect rating, so no effect overlay (a Registry
+		// classification) can lift this floor.
+		if prev.Bin == "curl" || prev.Bin == "wget" || prev.Bin == "nc" {
 			return Deny, "deny-pipe-to-shell", "network download piped into " + s.Bin, true
 		}
 	}

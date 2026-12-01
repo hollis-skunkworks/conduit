@@ -90,6 +90,7 @@ type Attempt struct {
 	Truncated   bool
 	Redactions  int
 	Scrubbed    string // JSON list of env names removed
+	Violations  string // JSON object: sandbox violation class -> count
 }
 
 // Filter narrows ListRuns.
@@ -180,11 +181,18 @@ func (s *Store) UpdateRun(id, state, approval string, ended time.Time) error {
 // InsertAttempt records one attempt.
 func (s *Store) InsertAttempt(a *Attempt) error {
 	_, err := s.exec(`INSERT INTO attempts(run_id,n,retry_of,started,ended,exit_code,signal,class,start_err,
-		stdout_ref,stderr_ref,stdout_bytes,stderr_bytes,truncated,redactions,scrubbed)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		stdout_ref,stderr_ref,stdout_bytes,stderr_bytes,truncated,redactions,scrubbed,violations)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.RunID, a.N, a.RetryOf, ts(a.Started), ts(a.Ended), a.ExitCode, a.Signal, a.Class, a.StartErr,
-		a.StdoutRef, a.StderrRef, a.StdoutBytes, a.StderrBytes, a.Truncated, a.Redactions, orJSON(a.Scrubbed))
+		a.StdoutRef, a.StderrRef, a.StdoutBytes, a.StderrBytes, a.Truncated, a.Redactions, orJSON(a.Scrubbed), orObject(a.Violations))
 	return err
+}
+
+func orObject(s string) string {
+	if s == "" {
+		return "{}"
+	}
+	return s
 }
 
 func orJSON(s string) string {
@@ -251,7 +259,7 @@ func (s *Store) GetRun(id string) (*Run, error) {
 		return nil, err
 	}
 	rows, err := s.query(`SELECT run_id,n,retry_of,started,ended,exit_code,signal,class,start_err,stdout_ref,stderr_ref,
-		stdout_bytes,stderr_bytes,truncated,redactions,scrubbed FROM attempts WHERE run_id=? ORDER BY n`, id)
+		stdout_bytes,stderr_bytes,truncated,redactions,scrubbed,violations FROM attempts WHERE run_id=? ORDER BY n`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +268,7 @@ func (s *Store) GetRun(id string) (*Run, error) {
 		var a Attempt
 		var st, en string
 		if err := rows.Scan(&a.RunID, &a.N, &a.RetryOf, &st, &en, &a.ExitCode, &a.Signal, &a.Class, &a.StartErr,
-			&a.StdoutRef, &a.StderrRef, &a.StdoutBytes, &a.StderrBytes, &a.Truncated, &a.Redactions, &a.Scrubbed); err != nil {
+			&a.StdoutRef, &a.StderrRef, &a.StdoutBytes, &a.StderrBytes, &a.Truncated, &a.Redactions, &a.Scrubbed, &a.Violations); err != nil {
 			return nil, err
 		}
 		a.Started, a.Ended = parseTS(st), parseTS(en)

@@ -28,6 +28,7 @@ type Settings struct {
 	RunbooksFile  string
 	Blobs         string
 	RatePerMinute int
+	Gateway       Gateway
 }
 
 // Parse reads the block (nil for a missing one). An unknown key or a wrong type is an error that names the key.
@@ -40,7 +41,7 @@ func Parse(raw any) (Settings, error) {
 	if !ok {
 		return s, fmt.Errorf("conduit: the config block must be a map")
 	}
-	known := []string{"allowed_hosts", "allow_dirs", "policy_file", "runbooks_file", "blobs", "rate_per_minute"}
+	known := []string{"allowed_hosts", "allow_dirs", "policy_file", "runbooks_file", "blobs", "rate_per_minute", "gateway"}
 	for k := range block {
 		found := false
 		for _, n := range known {
@@ -52,6 +53,9 @@ func Parse(raw any) (Settings, error) {
 		}
 	}
 	var err error
+	if s.Gateway, err = parseGateway(block["gateway"]); err != nil {
+		return s, err
+	}
 	if s.AllowedHosts, err = list(block, "allowed_hosts"); err != nil {
 		return s, err
 	}

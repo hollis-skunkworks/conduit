@@ -9,6 +9,30 @@ section before running the repository release script. No releases are tagged yet
 
 ## Unreleased
 
+### Added
+
+- **CLI gateway** (docs/gateway.md). `conduit hook claude|codex|gemini|antigravity` decides each harness shell call at its
+  PreToolUse hook. Ground calls are allowed and recorded. Elevated calls are rewritten to `conduit run --gateway` in the
+  sandbox their tier needs. Critical calls wait for the owner's approval through Gatecrasher. Deny never runs. Every hooked
+  call is a gate event. Internal errors fail closed (exit 2). `conduit hook install` prints each harness's config.
+- Registry-backed effects. Segments carry their Registry identity (`tool:cli/<signature>`, a port of
+  `contracts.CLISignature`). Reviewed classifications whose definition hash matches replace the built-in table rating; flag
+  raises and the deny floor stand; proposals are recorded, never applied. `conduit serve` refreshes the snapshot every minute
+  (`conduit registry refresh|status`).
+- `tool_observation/1` aggregates back to the Registry (`registry.observe`, `conduit registry observe [-dry-run]`). Counts and
+  flag names only; sandbox violations become `writes_file` and `network` signals.
+- Gatecrasher approvals for critical gateway runs (kind `command_run`), with the owner's signed decision verified before a
+  run moves. `conduit await <run>` resumes a wait.
+- macOS: darwin builds, process identity through `kern.proc.pid`, and Anthropic's sandbox-runtime (`srt`) as the sandbox
+  backend (`conduit.gateway.sandbox.backend`). CI runs the suite on macOS with srt required.
+- `conduit run -gateway`, `-wait` and `-shape N` (head and tail, with a pointer to the stored output). `conduit gate` runs
+  the gateway dry. `conduit effects export` exports the built-in tables as a Registry prior. MCP `exec_check` and `exec_run`
+  take `gateway: true`.
+- Assist seams (CW-20261201-0030): `gateway.Advisor` returns advice with a severity, and `gateway.Deliverer` delivers it on
+  any channel; the hook reply is the default.
+- Schema: migration 00002 adds `gate_events`, `attempts.violations` and `runs.gate_approval`.
+
+
 - Relocate source with history to hollis-skunkworks/conduit, retain independent CI/artifact builds, and defer module identity and live deployment adoption.
 
 The live instance was cut over to this build on 2026-11-13 (`docs/cutover-plan.md`, section 14).

@@ -62,6 +62,9 @@ func profile(name string, protect []string) (sandbox.Profile, error) {
 // backend or a refusal is an error: a required sandbox never degrades to
 // running unconfined.
 func applySandbox(cmd *exec.Cmd, name, workspace string, protect []string) (cleanup func(), err error) {
+	if SandboxBackend() == BackendSRT {
+		return applySRT(cmd, name, workspace, protect)
+	}
 	p, err := profile(name, protect)
 	if err != nil {
 		return nil, err

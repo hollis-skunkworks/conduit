@@ -136,7 +136,7 @@ func run(ctx context.Context, getenv func(string) string, args []string) (int, e
 		return execute(ctx, rootCmd, args)
 	}
 
-	svc, describe, err := buildService(ctx, app, dirs, pl)
+	svc, describe, err := buildService(ctx, app, dirs, pl, getenv)
 	if err != nil {
 		return 1, err
 	}
@@ -154,7 +154,7 @@ func run(ctx context.Context, getenv func(string) string, args []string) (int, e
 }
 
 // buildService makes the service layer over the started framework.
-func buildService(ctx context.Context, app *module.App, dirs appdirs.Dirs, pl runPlan) (*service.Service, func() string, error) {
+func buildService(ctx context.Context, app *module.App, dirs appdirs.Dirs, pl runPlan, getenv func(string) string) (*service.Service, func() string, error) {
 	set, err := settings.Parse(app.Config[settings.Key])
 	if err != nil {
 		return nil, nil, err
@@ -175,8 +175,12 @@ func buildService(ctx context.Context, app *module.App, dirs appdirs.Dirs, pl ru
 	if err != nil {
 		return nil, nil, err
 	}
+	gwOpt, err := gatewayOption(set.Gateway, dirs, getenv)
+	if err != nil {
+		return nil, nil, err
+	}
 	opts := []service.Option{service.WithPolicy(pol), service.WithRunbooks(rbs), service.WithBaseContext(ctx),
-		service.WithProtect(dirs.Data, dirs.Config), service.WithRedactor(redact.Default())}
+		service.WithProtect(dirs.Data, dirs.Config), service.WithRedactor(redact.Default()), gwOpt}
 	blobName := "none"
 	dbPath := "none"
 	if !pl.noStore {
@@ -230,6 +234,11 @@ var forwarded = []struct{ name, short string }{
 	{"reap", "Clean up after a crash: fail orphaned runs, stop their process groups"},
 	{"panics", "Internal errors conduit recovered from"},
 	{"paths", "Where data lives"},
+	{"hook", "Harness hook: decide a shell call (stdin) for claude, codex, gemini or antigravity; `hook install` prints the config"},
+	{"gate", "Gateway dry run: tier, action and sandbox for a command"},
+	{"await", "Wait for the owner's Gatecrasher decision on a pending gateway run, then run it"},
+	{"effects", "Export the built-in effect tables as a Registry prior"},
+	{"registry", "Registry snapshot (refresh, status) and observations (observe)"},
 }
 
 func commandNames() []string {
