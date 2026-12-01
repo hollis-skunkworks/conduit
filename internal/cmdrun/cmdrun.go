@@ -213,6 +213,11 @@ func Run(ctx context.Context, sp Spec) (res *Result, err error) {
 	if sbxTag != "" && res.ExitCode != 0 {
 		// srt on macOS: the kernel's deny lines for this run name each operation exactly.
 		if v, ok := logViolations(sbxTag, res.Started.Add(-time.Second)); ok {
+			// The kernel log names file operations exactly; network refusals come from srt's
+			// userland proxy and never reach it, so those stay as seen in the error output.
+			if n := res.Violations[ViolationNetwork]; n > 0 && v[ViolationNetwork] == 0 {
+				v[ViolationNetwork] = n
+			}
 			res.Violations = v
 		}
 	}
