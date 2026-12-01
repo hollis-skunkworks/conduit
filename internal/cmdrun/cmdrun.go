@@ -137,6 +137,7 @@ func Run(ctx context.Context, sp Spec) (res *Result, err error) {
 	res = &Result{ScrubbedEnv: scrubbed, Started: time.Now(), ExitCode: -1}
 	var sbxTag string // srt: the log tag of this run's sandbox denials
 	if sp.Sandbox != "" && sp.Sandbox != SandboxNone {
+		cmd.Env, _ = cacheEnv(cmd.Env)
 		ws := sp.Dir
 		if ws == "" {
 			ws, _ = os.Getwd()

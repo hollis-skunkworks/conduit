@@ -36,6 +36,72 @@ type SandboxConfig struct {
 	// Security framework (Go binaries) need it; srt documents it as an exfiltration
 	// path, so it is off unless the operator turns it on.
 	AllowTrustd bool
+	// ReadPaths are extra read-only paths every confined profile can see: toolchains
+	// (nil: DefaultReadPaths that exist). bwrap hides the home directory otherwise.
+	ReadPaths []string
+	// CacheDir is a writable cache every confined command shares (GOCACHE, GOMODCACHE,
+	// npm cache, XDG cache); "" = none.
+	CacheDir string
+}
+
+// DefaultReadPaths are the toolchain locations made readable inside a sandbox when
+// they exist.
+var DefaultReadPaths = []string{"~/.local/go", "~/.local/node", "~/go/bin", "~/go/pkg/mod", "~/.cargo", "~/.rustup", "/usr/local/go"}
+
+// readPaths returns the existing, absolute extra read paths.
+func readPaths() []string {
+	cfg := sandboxConfig()
+	paths := cfg.ReadPaths
+	if paths == nil {
+		paths = DefaultReadPaths
+	}
+	home, _ := os.UserHomeDir()
+	var out []string
+	for _, p := range paths {
+		if strings.HasPrefix(p, "~/") {
+			p = filepath.Join(home, p[2:])
+		}
+		if _, err := os.Stat(p); err == nil && filepath.IsAbs(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// cacheEnv points the toolchains at the writable sandbox cache. The Go module cache
+// is filled from the host's (read-only) download cache before the network, so builds
+// work offline in a no-network profile.
+func cacheEnv(env []string) ([]string, string) {
+	dir := sandboxConfig().CacheDir
+	if dir == "" {
+		return env, ""
+	}
+	for _, d := range []string{"go-build", "gomod", "npm", "xdg"} {
+		_ = os.MkdirAll(filepath.Join(dir, d), 0o700)
+	}
+	home, _ := os.UserHomeDir()
+	set := map[string]string{
+		"GOCACHE":          filepath.Join(dir, "go-build"),
+		"GOMODCACHE":       filepath.Join(dir, "gomod"),
+		"GOFLAGS":          "-modcacherw",
+		"GOTOOLCHAIN":      "local",
+		"npm_config_cache": filepath.Join(dir, "npm"),
+		"XDG_CACHE_HOME":   filepath.Join(dir, "xdg"),
+	}
+	if !hasEnv(env, "GOPROXY") {
+		set["GOPROXY"] = "file://" + filepath.Join(home, "go/pkg/mod/cache/download") + ",https://proxy.golang.org,direct"
+	}
+	out := env[:0:0]
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if _, over := set[name]; !over {
+			out = append(out, kv)
+		}
+	}
+	for k, v := range set {
+		out = append(out, k+"="+v)
+	}
+	return out, dir
 }
 
 var (
@@ -117,10 +183,19 @@ func SRTSettings(name, workspace, scratch string, protect, netAllow []string) (S
 	switch name {
 	case SandboxRO:
 		s.Filesystem.AllowWrite = []string{scratch}
+		if c := sandboxConfig().CacheDir; c != "" {
+			s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, c)
+		}
 	case SandboxWorkspace:
 		s.Filesystem.AllowWrite = []string{workspace, scratch}
+		if c := sandboxConfig().CacheDir; c != "" {
+			s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, c)
+		}
 	case SandboxWorkspaceNet:
 		s.Filesystem.AllowWrite = []string{workspace, scratch}
+		if c := sandboxConfig().CacheDir; c != "" {
+			s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, c)
+		}
 		s.Network.AllowedDomains = append([]string{}, netAllow...)
 	case SandboxProtect:
 		// The whole host, conduit's own state read-only. srt cannot allow every

@@ -19,11 +19,41 @@ import (
 	"github.com/hollis-labs/tools/conduit/internal/policy"
 	"github.com/hollis-labs/tools/conduit/internal/registry"
 	"github.com/hollis-labs/tools/conduit/internal/store"
+	"github.com/hollis-labs/tools/conduit/internal/third_party/approvalapi"
 )
 
-// HookWaitCap bounds how long a harness-boundary hook holds a call for the owner's
-// decision: below the planted hook timeout (600s), so the hook always answers itself.
-const HookWaitCap = 8 * time.Minute
+// HookQuickWait is how long a harness-boundary hook looks for an owner decision before
+// answering: just long enough to pick up one that is already made.
+const HookQuickWait = 2 * time.Second
+
+// approvalWindow is the window the per-session approval budget counts over.
+const approvalWindow = 30 * time.Minute
+
+func (g *GatewayConfig) maxApprovals() int {
+	if g.MaxApprovals > 0 {
+		return g.MaxApprovals
+	}
+	return 3
+}
+
+// recentApprovals counts the distinct commands this harness session sent for
+// approval within the window (a repeat of the same command is a resume, not a new ask).
+func (s *Service) recentApprovals(c *gateway.Call, cmd string) (int, error) {
+	if s.store == nil || c.SessionID == "" {
+		return 0, nil
+	}
+	evs, err := s.store.SessionEvents(c.Harness, c.SessionID, time.Now().Add(-approvalWindow))
+	if err != nil {
+		return 0, err
+	}
+	seen := map[string]bool{}
+	for _, e := range evs {
+		if e.Action == string(gateway.Approve) && e.Command != s.text(cmd, 4000) {
+			seen[e.Command] = true
+		}
+	}
+	return len(seen), nil
+}
 
 // PolicyModeGateway marks a run submitted through the gateway: its policy is
 // the gateway policy and its tier decides whether it may run confined without
@@ -50,6 +80,9 @@ type GatewayConfig struct {
 	Advisor gateway.Advisor
 	// Deliver sends feedback by another channel (nil: everything goes in the hook reply).
 	Deliver gateway.Deliverer
+	// MaxApprovals caps the distinct approvals one harness session may request in 30
+	// minutes (default 3); beyond it, critical commands are refused without asking.
+	MaxApprovals int
 	// Env is set in front of a rewritten command so `conduit run` finds the same
 	// configuration and data as the hook (SUBSTRATE_CONFIG, CONDUIT_DATA_DIR).
 	Env []string
@@ -168,6 +201,32 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 		}
 	}
 
+	// A compound line with one critical statement among others is refused without asking
+	// anyone: the agent runs the rest on its own and only the risky statement is sent.
+	splitWhy := ""
+	if dec.Action == gateway.Approve && len(dec.Split) > 0 {
+		var risky, rest []string
+		for _, st := range dec.Split {
+			if st.Critical {
+				risky = append(risky, "`"+st.Text+"`")
+			} else {
+				rest = append(rest, "`"+st.Text+"`")
+			}
+		}
+		dec.Action = gateway.Split
+		splitWhy = "conduit: only " + strings.Join(risky, ", ") + " needs the owner's approval. Nothing was run and nothing was sent for approval. Run " +
+			strings.Join(rest, ", ") + " on their own (they need no approval), then run " + strings.Join(risky, ", ") + " by itself."
+		res.Decision = dec
+	}
+	// Protect the owner's queue: a session may ask for only so many approvals in a window.
+	budgetWhy := ""
+	if dec.Action == gateway.Approve {
+		if n, err := s.recentApprovals(c, cmd); err == nil && n >= g.maxApprovals() {
+			dec.Action = gateway.Deny
+			budgetWhy = fmt.Sprintf("conduit: this session already asked for %d approvals in the last %s, the limit. The command was not run and not sent. Wait for those decisions, combine the risky steps, or ask the owner directly.", n, approvalWindow)
+			res.Decision = dec
+		}
+	}
 	if err := s.recordGate(c, res); err != nil {
 		return nil, fmt.Errorf("record the gateway decision: %w", err)
 	}
@@ -209,9 +268,14 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 			reply.Reason = "conduit: critical tier, needs the owner's approval: " + why +
 				". It was not run. To request approval run it through conduit (`conduit run --gateway -c '<command>'` or the exec_run MCP tool), or ask the owner."
 		}
+	case gateway.Split:
+		reply.Decision, reply.Reason = hooks.DecisionDeny, splitWhy
 	case gateway.Deny:
 		reply.Decision = hooks.DecisionDeny
 		reply.Reason = "conduit: denied by policy: " + why + ". This never runs, in any form; do not retry variants of it. If the outcome is needed, ask the owner."
+		if budgetWhy != "" {
+			reply.Reason = budgetWhy
+		}
 	}
 	// Delivery: another channel may take feedback; the rest rides on the hook reply.
 	if g.Deliver != nil && len(fb) > 0 {
@@ -226,10 +290,9 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 }
 
 // harnessApproval files (or resumes) the gateway run for a critical command of a
-// harness-boundary seat, waits for the owner's verified decision and answers the
-// hook: allow (the harness runs it in its sandbox) or deny with why.
+// harness-boundary seat, looks for the owner's verified decision without blocking, and
+// answers the hook: allow (the harness runs it in its sandbox) or deny with why.
 func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eventID string) (gateway.Reply, string) {
-	g := s.gateway()
 	deny := func(why string) (gateway.Reply, string) {
 		return gateway.Reply{Decision: hooks.DecisionDeny, Reason: why}, ""
 	}
@@ -242,10 +305,10 @@ func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eve
 	if err != nil {
 		return deny("conduit: critical tier, and the approval request could not be filed: " + s.text(err.Error(), 300) + ". It was not run.")
 	}
-	// The hook must answer before the harness gives up on it (Codex fails open on a hook
-	// timeout; the planted timeout is 600s), so the wait inside a hook is capped.
-	wait := min(g.Wait, HookWaitCap)
-	run, err = s.awaitDecision(ctx, run.ID, wait, nil)
+	// Never block the harness: a hook that waits looks hung, and Codex cancels the call
+	// (seen in the close-out trial). File or look up the approval, answer at once, and
+	// let a re-run of the same command pick up the decision.
+	run, err = s.awaitDecision(ctx, run.ID, HookQuickWait, nil)
 	apr, _ := s.store.GateApproval(run.ID)
 	switch {
 	case err == nil && run.State == store.StateApproved:
@@ -256,7 +319,7 @@ func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eve
 	case errors.Is(err, ErrDenied):
 		return deny("conduit: the owner denied this command (Gatecrasher " + apr + "). It was not run; do not retry variants of it.")
 	case errors.Is(err, ErrStillPending):
-		return deny("conduit: critical tier, waiting for the owner's approval in Gatecrasher (" + apr + ", run " + run.ID + "). It was not run yet. Run exactly the same command again to keep waiting; it runs once the owner approves.")
+		return deny("conduit: sent to the owner for approval (Gatecrasher " + apr + ", run " + run.ID + "). It has not run. Carry on with other work; when you need it, run exactly the same command again: it runs once the owner has approved it.")
 	case errors.Is(err, ErrExpired):
 		return deny("conduit: the approval window closed without a decision (Gatecrasher " + apr + "). It was not run.")
 	}
@@ -314,7 +377,7 @@ func (s *Service) recordGate(c *gateway.Call, r *GateResult) error {
 		ID: r.EventID, At: time.Now(), Harness: c.Harness, Session: c.SessionID, Agent: c.Agent, Tool: c.ToolName, Cwd: c.Dir,
 		Command: s.text(r.Command, 4000), Tools: j(tools), Registry: j(d.Views), Unknown: j(unknown),
 		Effect: string(d.Effect), Tier: string(d.Tier), Action: string(d.Action), Sandbox: sbx, Reasons: j(redactAll(s, d.Reasons)),
-		ToolUse: c.ToolUseID,
+		ToolUse: c.ToolUseID, Seat: c.Seat, Role: c.Role, Segments: j(d.Segments),
 	})
 }
 
@@ -355,7 +418,8 @@ func (s *Service) gatewayDecision(cmd, requested string) (*cmdparse.Parsed, poli
 	case gateway.Sandbox:
 		dec.Verdict = policy.Allow
 		sbx = cmdrun.Stricter(gd.Sandbox, requested)
-	case gateway.Approve:
+	case gateway.Approve, gateway.Split:
+		// A line submitted deliberately through conduit run is held as a whole.
 		dec.Verdict = policy.Ask
 		sbx = cmdrun.Stricter(gd.Sandbox, requested)
 	}
@@ -416,11 +480,21 @@ func (s *Service) awaitDecision(ctx context.Context, idFrag string, wait time.Du
 	if !g.Gate.Configured() {
 		return run, ErrNoGatecrasher
 	}
-	_, gd := s.GateCheck(run.Command)
-	req, err := g.Gate.Build(gatecrasher.Request{RunID: run.ID, Command: s.text(run.Command, 2000), Cwd: run.Cwd, Effect: run.Effect,
-		Tools: gd.Tools, Reasons: redactAll(s, gd.Reasons), Principal: run.Principal, Session: run.Session, TTL: s.approvalTTL}, run.CreatedAt)
-	if err != nil {
-		return run, err
+	// The first submit's exact request is kept, so a resubmit (a resumed approval) is
+	// identical: same idempotency key, same digest, same context.
+	var req approvalapi.SubmitRequest
+	if saved, _ := s.store.GateRequest(run.ID); saved != "" && json.Unmarshal([]byte(saved), &req) == nil && req.RequestDigest != "" {
+		// reuse
+	} else {
+		_, gd := s.GateCheck(run.Command)
+		req, err = g.Gate.Build(gatecrasher.Request{RunID: run.ID, Command: s.text(run.Command, 2000), Cwd: run.Cwd, Effect: run.Effect,
+			Tools: gd.Tools, Reasons: redactAll(s, gd.Reasons), Principal: run.Principal, Session: run.Session, TTL: s.approvalTTL,
+			Context: s.requestContext(run)}, run.CreatedAt)
+		if err != nil {
+			return run, err
+		}
+		b, _ := json.Marshal(req)
+		_ = s.store.SetGateRequest(run.ID, string(b))
 	}
 	sub, err := g.Gate.Submit(ctx, req)
 	if err != nil {

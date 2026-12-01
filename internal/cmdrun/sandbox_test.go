@@ -51,7 +51,9 @@ func TestWorkspaceProfileWritesOnlyInWorkspace(t *testing.T) {
 	if _, err := os.Stat(outside); err == nil { //nolint:gosec // probe path built from HOME in a test
 		t.Errorf("write outside the workspace escaped the sandbox")
 	}
-	if r.ExitCode == 0 || !strings.Contains(string(r.Stderr), "No such file or directory") {
+	// When toolchains under HOME are made readable, bwrap gives the sandbox a throwaway
+	// home skeleton: the write may "succeed" there, but it never reaches the host (above).
+	if len(readPaths()) == 0 && (r.ExitCode == 0 || !strings.Contains(string(r.Stderr), "No such file or directory")) {
 		t.Errorf("write outside workspace should fail because the path is not there: exit %d, stderr %q", r.ExitCode, r.Stderr)
 	}
 }

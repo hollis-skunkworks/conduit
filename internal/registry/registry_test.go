@@ -31,8 +31,6 @@ func TestCLIDefinitionHashMatchesTheRegistry(t *testing.T) {
 	}
 }
 
-func ptr(b bool) *bool { return &b }
-
 func snap(entries ...Entry) *Snapshot {
 	s := &Snapshot{Schema: SnapshotSchema, FetchedAt: time.Now(), Entries: map[string]Entry{}}
 	for _, e := range entries {
@@ -76,13 +74,13 @@ func TestOverlayKeepsFlagRaisesAndRules(t *testing.T) {
 	}
 	p = cmdparse.Parse("deploy --prod")
 	v := Overlay(p, s, time.Now())
-	if p.Segments[0].Effect != cmdparse.EffectDestructive || v[0].Tier != "critical" {
-		t.Errorf("rule not applied: %s %s", p.Segments[0].Effect, v[0].Tier)
+	if p.Segments[0].Effect != cmdparse.EffectDestructive || len(v[0].Rules) != 1 {
+		t.Errorf("rule not applied: %s %+v", p.Segments[0].Effect, v[0])
 	}
 	p = cmdparse.Parse("deploy --dev")
 	v = Overlay(p, s, time.Now())
-	if p.Segments[0].Effect != cmdparse.EffectWrite || v[0].Tier != "elevated" {
-		t.Errorf("rule applied without its flag: %s %s", p.Segments[0].Effect, v[0].Tier)
+	if p.Segments[0].Effect != cmdparse.EffectWrite || len(v[0].Rules) != 0 {
+		t.Errorf("rule applied without its flag: %s %+v", p.Segments[0].Effect, v[0])
 	}
 }
 
@@ -96,13 +94,38 @@ func TestStaleSnapshotIsNotApplied(t *testing.T) {
 	}
 }
 
-func TestExecOnlyCritical(t *testing.T) {
-	s := snap(Entry{ID: "tool:cli/go/test", Lifecycle: "active", State: "reviewed", HashOK: true,
-		Effective: &Class{Effect: "exec", ApprovalTier: "critical", ExecutesCode: ptr(true), Destructive: ptr(false), Spend: "none", SecretAccess: "none"}})
-	p := cmdparse.Parse("go test ./...")
+func TestApprovalTierDoesNotSetTheRuntimeTier(t *testing.T) {
+	// jq reviewed as effect read, approval tier critical: the effect decides.
+	s := snap(Entry{ID: "tool:cli/jq", Lifecycle: "active", State: "reviewed", HashOK: true, Effective: &Class{Effect: "read", ApprovalTier: "critical"}})
+	p := cmdparse.Parse("jq .tags meta.json")
 	v := Overlay(p, s, time.Now())
-	if !v[0].ExecOnly || v[0].Tier != "critical" {
-		t.Fatalf("%+v", v[0])
+	if p.Segments[0].Effect != cmdparse.EffectRead || v[0].Tier != "critical" || v[0].SecretWrite {
+		t.Fatalf("%s %+v", p.Segments[0].Effect, v[0])
+	}
+}
+
+func TestInputDependentUsesTheInvocation(t *testing.T) {
+	// git/branch reviewed worst-case destructive with flag rules: `git branch -a` reads,
+	// `git branch -D x` matches the destructive rule.
+	e := Entry{ID: "tool:cli/git/branch", Lifecycle: "active", State: "reviewed", HashOK: true, Effective: &Class{Effect: "destructive", ApprovalTier: "critical", InputDependent: true,
+		Rules: []Rule{{ID: "conduit-destructive", When: RuleWhen{FlagsAny: []string{"-D"}}, Set: Class{Effect: "destructive", ApprovalTier: "critical"}},
+			{ID: "conduit-exec", When: RuleWhen{FlagsAny: []string{"-c"}}, Set: Class{Effect: "exec", ApprovalTier: "critical"}}}}}
+	s := snap(e)
+	p := cmdparse.Parse("git branch -a")
+	v := Overlay(p, s, time.Now())
+	if p.Segments[0].Effect != cmdparse.EffectRead || len(v[0].Rules) != 0 {
+		t.Fatalf("git branch -a: %s %+v", p.Segments[0].Effect, v[0])
+	}
+	p = cmdparse.Parse("git branch -D old")
+	v = Overlay(p, s, time.Now())
+	if p.Segments[0].Effect != cmdparse.EffectDestructive || v[0].Rules[0] != "conduit-destructive" {
+		t.Fatalf("git branch -D: %s %+v", p.Segments[0].Effect, v[0])
+	}
+	// a rule raises the effect, never the tier directly: -c (exec) stays below destructive
+	p = cmdparse.Parse("git branch -c a b")
+	Overlay(p, s, time.Now())
+	if p.Segments[0].Effect != cmdparse.EffectExec {
+		t.Fatalf("git branch -c: %s", p.Segments[0].Effect)
 	}
 }
 

@@ -36,8 +36,11 @@ type Gateway struct {
 	Critical     string          `json:"critical"`
 	ApprovalWait string          `json:"approval_wait"`
 	Registry     GatewayRegistry `json:"registry"`
-	Gatecrasher  GatewayGate     `json:"gatecrasher"`
-	Sandbox      GatewaySandbox  `json:"sandbox"`
+	// MaxApprovals caps the distinct approvals one harness session may request in 30
+	// minutes (default 3).
+	MaxApprovals int            `json:"max_approvals"`
+	Gatecrasher  GatewayGate    `json:"gatecrasher"`
+	Sandbox      GatewaySandbox `json:"sandbox"`
 }
 
 // GatewayRegistry configures the Registry client.
@@ -64,6 +67,11 @@ type GatewaySandbox struct {
 	SRTPath      string   `json:"srt_path"`
 	NetworkAllow []string `json:"network_allow"`
 	AllowTrustd  bool     `json:"allow_trustd"`
+	// ReadPaths are toolchain paths readable inside a sandbox (default: the usual
+	// Go, Node and Rust locations that exist); CacheDir a writable shared cache
+	// (default <data dir>/sandbox-cache; "none" disables).
+	ReadPaths []string `json:"read_paths"`
+	CacheDir  string   `json:"cache_dir"`
 }
 
 // Wait is the approval wait (default 9m).

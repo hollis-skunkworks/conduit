@@ -27,14 +27,17 @@ type GateEvent struct {
 	RunID    string
 	ToolUse  string // the harness's tool-call id
 	Outcome  string // JSON: the post-tool outcome (exit code, failed), "" until it arrives
+	Seat     string // the seat the hook was planted for (CONDUIT_SEAT)
+	Role     string // its role (CONDUIT_ROLE)
+	Segments string // JSON per-segment evaluation
 }
 
 // InsertGateEvent records a gateway decision.
 func (s *Store) InsertGateEvent(e *GateEvent) error {
-	_, err := s.exec(`INSERT INTO gate_events(id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.exec(`INSERT INTO gate_events(id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,seat,role,segments)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.ID, ts(e.At), e.Harness, e.Session, e.Agent, e.Tool, e.Cwd, e.Command, orJSON(e.Tools), orJSON(e.Registry), orJSON(e.Unknown),
-		e.Effect, e.Tier, e.Action, e.Sandbox, orJSON(e.Reasons), e.RunID, e.ToolUse)
+		e.Effect, e.Tier, e.Action, e.Sandbox, orJSON(e.Reasons), e.RunID, e.ToolUse, e.Seat, e.Role, orJSON(e.Segments))
 	return err
 }
 
@@ -44,13 +47,13 @@ func (s *Store) LinkGateEvent(id, runID string) error {
 	return err
 }
 
-const gateCols = `id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,outcome`
+const gateCols = `id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,outcome,seat,role,segments`
 
 func scanGate(sc interface{ Scan(...any) error }) (*GateEvent, error) {
 	var e GateEvent
 	var at string
 	if err := sc.Scan(&e.ID, &at, &e.Harness, &e.Session, &e.Agent, &e.Tool, &e.Cwd, &e.Command, &e.Tools, &e.Registry, &e.Unknown,
-		&e.Effect, &e.Tier, &e.Action, &e.Sandbox, &e.Reasons, &e.RunID, &e.ToolUse, &e.Outcome); err != nil {
+		&e.Effect, &e.Tier, &e.Action, &e.Sandbox, &e.Reasons, &e.RunID, &e.ToolUse, &e.Outcome, &e.Seat, &e.Role, &e.Segments); err != nil {
 		return nil, err
 	}
 	e.At = parseTS(at)
@@ -134,6 +137,61 @@ func (s *Store) FindGatewayRun(principal, session, cwd, command string, since ti
 		principal, session, cwd, command, StatePending, StateApproved, ts(since)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
+	}
+	return r, err
+}
+
+// SessionEvents lists a harness session's gate events at or after since, oldest first.
+func (s *Store) SessionEvents(harness, session string, since time.Time) ([]*GateEvent, error) {
+	rows, err := s.query(`SELECT `+gateCols+` FROM gate_events WHERE harness=? AND session=? AND at>=? ORDER BY at`, harness, session, ts(since))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*GateEvent
+	for rows.Next() {
+		e, err := scanGate(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// SeatEvents lists a seat's gate events at or after since, oldest first.
+func (s *Store) SeatEvents(seat string, since time.Time) ([]*GateEvent, error) {
+	if seat == "" {
+		return nil, nil
+	}
+	rows, err := s.query(`SELECT `+gateCols+` FROM gate_events WHERE seat=? AND at>=? ORDER BY at`, seat, ts(since))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*GateEvent
+	for rows.Next() {
+		e, err := scanGate(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// SetGateRequest stores the Gatecrasher request a run was first submitted with.
+func (s *Store) SetGateRequest(runID, req string) error {
+	_, err := s.exec(`UPDATE runs SET gate_request=? WHERE id=? AND gate_request='' AND legacy=0`, req, runID)
+	return err
+}
+
+// GateRequest returns the stored Gatecrasher request of a run, "" when none.
+func (s *Store) GateRequest(runID string) (string, error) {
+	var r string
+	err := s.queryRow(`SELECT gate_request FROM runs WHERE id=?`, runID).Scan(&r)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
 	}
 	return r, err
 }

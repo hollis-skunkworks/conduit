@@ -16,7 +16,15 @@ import (
 
 // gatewayOption builds the CLI gateway from conduit.gateway and selects the sandbox backend.
 func gatewayOption(g settings.Gateway, dirs appdirs.Dirs, getenv func(string) string) (service.Option, error) {
-	if err := cmdrun.ConfigureSandbox(cmdrun.SandboxConfig{Backend: g.Sandbox.Backend, SRTPath: g.Sandbox.SRTPath, NetworkAllow: g.Sandbox.NetworkAllow, AllowTrustd: g.Sandbox.AllowTrustd}); err != nil {
+	cache := g.Sandbox.CacheDir
+	switch cache {
+	case "":
+		cache = filepath.Join(dirs.Data, "sandbox-cache")
+	case "none":
+		cache = ""
+	}
+	if err := cmdrun.ConfigureSandbox(cmdrun.SandboxConfig{Backend: g.Sandbox.Backend, SRTPath: g.Sandbox.SRTPath, NetworkAllow: g.Sandbox.NetworkAllow,
+		AllowTrustd: g.Sandbox.AllowTrustd, ReadPaths: g.Sandbox.ReadPaths, CacheDir: cache}); err != nil {
 		return nil, err
 	}
 	polPath := g.PolicyFile
@@ -41,7 +49,7 @@ func gatewayOption(g settings.Gateway, dirs appdirs.Dirs, getenv func(string) st
 		Policy:   pol,
 		Snapshot: service.SnapshotLoader(snapFile),
 		Gate:     gatecrasher.Client{URL: g.Gatecrasher.URL, KeyFile: g.Gatecrasher.KeyFile, Source: g.Gatecrasher.Source, OwnerSub: g.Gatecrasher.OwnerSub},
-		Critical: g.Critical, Wait: g.Wait(), Binary: selfBinary(), Env: env,
+		Critical: g.Critical, Wait: g.Wait(), Binary: selfBinary(), Env: env, MaxApprovals: g.MaxApprovals,
 		Registry: registry.Client{URL: g.Registry.URL, TokenFile: g.Registry.TokenFile}, SnapshotFile: snapFile,
 		Observe: g.Registry.Observe, ObserveGateway: g.Registry.ObserveGatewayFields, ObserveWindow: g.Registry.Window(),
 	}), nil
