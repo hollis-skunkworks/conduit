@@ -174,3 +174,27 @@ func TestOverlayCannotLiftTheDenyFloor(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayBlockMatchesTheRegistrySchema(t *testing.T) {
+	a := NewAggregate("tool:cli/rm")
+	a.Verdicts["sandbox"], a.Verdicts["approve"], a.Verdicts["deny"] = 2, 1, 1
+	a.Violations["fs_write"], a.Violations["fs_denied"] = 2, 1
+	a.Sandboxes["workspace"], a.Approved = 2, 1
+	g := a.gatewayBlock()
+	if g["runs"] != int64(4) || g["sandboxed"] != int64(2) || g["denied"] != int64(1) || g["approved"] != int64(1) || g["violations_min"] != int64(3) {
+		t.Fatalf("%v", g)
+	}
+	if v := g["violations"].(map[string]int64); v["write"] != 2 || v["read_or_write"] != 1 {
+		t.Fatalf("%v", v)
+	}
+	if v := g["verdicts"].(map[string]int64); v["ask"] != 1 || v["sandbox"] != 2 {
+		t.Fatalf("%v", v)
+	}
+	for k := range g {
+		switch k {
+		case "runs", "verdicts", "tiers", "sandboxed", "denied", "approved", "violations_min", "violations", "profiles":
+		default:
+			t.Errorf("key %q is not in tool_observation/1's gateway block", k)
+		}
+	}
+}

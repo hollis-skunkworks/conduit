@@ -156,8 +156,8 @@ func classify(s *Segment) Effect {
 			e = se
 		} else if se, ok := m["*"]; ok {
 			e = se
-		} else if s.Sub == "" && bin != "git" {
-			// `docker` / `kubectl` with no subcommand (help, version flags)
+		} else if s.Sub == "" && (bin != "git" || len(positional(s)) == 0) {
+			// `docker` / `kubectl` / `git` with no subcommand (help, version flags)
 			if !known {
 				e = EffectRead
 			}

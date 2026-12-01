@@ -30,6 +30,7 @@ import (
 //	      backend: ""            # go-sandbox | srt; default go-sandbox on Linux, srt on macOS
 //	      srt_path: ""
 //	      network_allow: []      # srt domain allowlist for workspace-net and protect
+//	      allow_trustd: false    # srt: let Go binaries verify TLS through trustd (an exfiltration path; off by default)
 type Gateway struct {
 	PolicyFile   string          `json:"policy_file"`
 	Critical     string          `json:"critical"`
@@ -62,6 +63,7 @@ type GatewaySandbox struct {
 	Backend      string   `json:"backend"`
 	SRTPath      string   `json:"srt_path"`
 	NetworkAllow []string `json:"network_allow"`
+	AllowTrustd  bool     `json:"allow_trustd"`
 }
 
 // Wait is the approval wait (default 9m).

@@ -35,7 +35,8 @@ type Aggregate struct {
 	Tiers      map[string]int64
 	Sandboxes  map[string]int64
 	Violations map[string]int64 // fs_write, fs_read, network
-	Exits      map[string]int64 // conduit exit classes
+	Exits      map[string]int64 // conduit exit classes (local; summarized as errors)
+	Approved   int64            // runs a person approved (Gatecrasher or conduit approve)
 }
 
 // NewAggregate starts an aggregate for a tool.
@@ -109,10 +110,41 @@ func (a *Aggregate) Observation(from, to time.Time, withGateway bool) map[string
 		"flags": clip(a.Flags), "signals": clip(a.Signals),
 	}
 	if withGateway {
-		o["gateway"] = map[string]any{"verdicts": clip(a.Verdicts), "tiers": clip(a.Tiers), "sandboxes": clip(a.Sandboxes),
-			"violations": clip(a.Violations), "exit_classes": clip(a.Exits)}
+		o["gateway"] = a.gatewayBlock()
 	}
 	return o
+}
+
+// violationKinds maps Conduit's violation classes onto the Registry's kinds.
+var violationKinds = map[string]string{"fs_write": "write", "fs_read": "read", "network": "network", "fs_denied": "read_or_write", "other": "other"}
+
+// verdictNames maps gateway actions onto the Registry's verdict vocabulary.
+var verdictNames = map[string]string{"allow": "allow", "sandbox": "sandbox", "approve": "ask", "deny": "deny"}
+
+// gatewayBlock renders tool_observation/1's "gateway" counts (shared-services #79).
+func (a *Aggregate) gatewayBlock() map[string]any {
+	verdicts, kinds := map[string]int64{}, map[string]int64{}
+	var runs, sandboxed, denied, vmin int64
+	for k, n := range a.Verdicts {
+		runs += n
+		if v := verdictNames[k]; v != "" {
+			verdicts[v] += n
+		}
+		switch k {
+		case "sandbox":
+			sandboxed += n
+		case "deny":
+			denied += n
+		}
+	}
+	for k, n := range a.Violations {
+		vmin += n
+		if v := violationKinds[k]; v != "" {
+			kinds[v] += n
+		}
+	}
+	return map[string]any{"runs": runs, "verdicts": clip(verdicts), "tiers": clip(a.Tiers), "sandboxed": sandboxed, "denied": denied,
+		"approved": a.Approved, "violations_min": vmin, "violations": clip(kinds), "profiles": clip(a.Sandboxes)}
 }
 
 // ErrUnknownTool is returned when the Registry has no record for the tool yet.
@@ -145,7 +177,7 @@ func (c Client) Observe(ctx context.Context, obs map[string]any) error {
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode/100 == 2 {
-		return nil
+		return nil // an unknown tool:cli is registered as a draft by the Registry (shared-services #79)
 	}
 	if bytes.Contains(raw, []byte("existing tool required")) {
 		return ErrUnknownTool

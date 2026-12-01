@@ -16,7 +16,7 @@ import (
 
 // gatewayOption builds the CLI gateway from conduit.gateway and selects the sandbox backend.
 func gatewayOption(g settings.Gateway, dirs appdirs.Dirs, getenv func(string) string) (service.Option, error) {
-	if err := cmdrun.ConfigureSandbox(cmdrun.SandboxConfig{Backend: g.Sandbox.Backend, SRTPath: g.Sandbox.SRTPath, NetworkAllow: g.Sandbox.NetworkAllow}); err != nil {
+	if err := cmdrun.ConfigureSandbox(cmdrun.SandboxConfig{Backend: g.Sandbox.Backend, SRTPath: g.Sandbox.SRTPath, NetworkAllow: g.Sandbox.NetworkAllow, AllowTrustd: g.Sandbox.AllowTrustd}); err != nil {
 		return nil, err
 	}
 	polPath := g.PolicyFile

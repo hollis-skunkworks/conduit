@@ -68,8 +68,8 @@ func TestSRTWorkspaceConfinesWrites(t *testing.T) {
 		t.Error("the command did not run to the end")
 	}
 	r = srtRun(t, ws, SandboxWorkspace, "echo out > "+outside)
-	if r.ExitCode == 0 || r.Violations[ViolationFSWrite] == 0 {
-		t.Errorf("refused write not reported: exit %d %v", r.ExitCode, r.Violations)
+	if r.ExitCode == 0 || r.Violations[ViolationFSWrite] == 0 || r.Violations[ViolationFSRead] != 0 {
+		t.Errorf("refused write not attributed as a write: exit %d %v", r.ExitCode, r.Violations)
 	}
 }
 
@@ -91,6 +91,9 @@ func TestSRTReadOnlyAndSecrets(t *testing.T) {
 		r = srtRun(t, ws, SandboxWorkspace, "cat "+probe)
 		if strings.Contains(string(r.Stdout), "secret") {
 			t.Error("~/.ssh was readable in the sandbox")
+		}
+		if r.Violations[ViolationFSRead] == 0 || r.Violations[ViolationFSWrite] != 0 {
+			t.Errorf("refused read not attributed as a read: %v", r.Violations)
 		}
 	}
 }
@@ -119,6 +122,20 @@ func TestSRTNetworkAllowlist(t *testing.T) {
 	if r := srtRun(t, ws, SandboxWorkspace, "curl -sS -m 10 -o /dev/null https://example.com"); r.ExitCode == 0 || r.Violations[ViolationNetwork] == 0 {
 		t.Errorf("refused HTTPS egress: exit %d violations %v", r.ExitCode, r.Violations)
 	}
-	// HTTPS to an allowed domain: logged, not asserted (see docs/gateway.md, Limits).
-	srtRun(t, ws, SandboxWorkspaceNet, "curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com")
+	// HTTPS to an allowed domain verifies against the system roots Conduit exports
+	// (trustd stays unreachable), and is still confined to the allowlist.
+	if r := srtRun(t, ws, SandboxWorkspaceNet, get+"https://example.com"); code(r) != "200" {
+		t.Errorf("HTTPS to an allowed domain failed: %q %s", code(r), lastN(string(r.Stderr), 200))
+	}
+	if r := srtRun(t, ws, SandboxWorkspaceNet, "python3 -c 'import urllib.request;print(urllib.request.urlopen(\"https://example.com\").status)'"); !strings.Contains(string(r.Stdout), "200") {
+		t.Errorf("python HTTPS to an allowed domain failed: %s", lastN(string(r.Stderr), 200))
+	}
+	if _, err := exec.LookPath("node"); err == nil {
+		if r := srtRun(t, ws, SandboxWorkspaceNet, `node -e 'fetch("https://example.com").then(r=>console.log("node",r.status)).catch(e=>{console.log("node err",e.cause&&e.cause.code||e.message);process.exit(1)})'`); !strings.Contains(string(r.Stdout), "node 200") {
+			t.Errorf("node HTTPS to an allowed domain failed: %s", lastN(string(r.Stdout)+string(r.Stderr), 200))
+		}
+	}
+	if r := srtRun(t, ws, SandboxWorkspaceNet, get+"https://www.wikipedia.org"); code(r) == "200" {
+		t.Error("HTTPS reached a domain off the allowlist")
+	}
 }

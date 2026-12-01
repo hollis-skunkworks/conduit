@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hollis-labs/tools/conduit/internal/cmdparse"
+	"github.com/hollis-labs/tools/conduit/internal/gateway"
 	"github.com/hollis-labs/tools/conduit/internal/registry"
 	"github.com/hollis-labs/tools/conduit/internal/store"
 )
@@ -82,10 +83,35 @@ func (s *Service) Observations(from, to time.Time) (map[string]*registry.Aggrega
 			if e.Action == "deny" {
 				a.Errors++
 			}
+			if run != nil && len(run.Attempts) == 0 && strings.HasPrefix(run.Approval, "gatecrasher:") {
+				a.Approved++
+			}
 			if run == nil || len(run.Attempts) == 0 {
+				// The harness ran it (harness boundary, or a ground call): its post-tool outcome.
+				var o gateway.Outcome
+				if e.Outcome != "" && json.Unmarshal([]byte(e.Outcome), &o) == nil {
+					switch {
+					case o.Unknown:
+						a.Exits["unknown"]++
+					case o.Failed:
+						a.Exits["failed"]++
+						a.Errors++
+					default:
+						a.Exits["ok"]++
+					}
+					for k, n := range o.Violations {
+						a.Violations[k] += int64(n)
+						if sig := registry.SignalOf(k); sig != "" {
+							a.Signals[sig] += int64(n)
+						}
+					}
+				}
 				continue
 			}
 			last := run.Attempts[len(run.Attempts)-1]
+			if strings.HasPrefix(run.Approval, "gatecrasher:") || run.Approval == "person" {
+				a.Approved++
+			}
 			a.Exits[last.Class]++
 			if last.Class != "ok" {
 				a.Errors++

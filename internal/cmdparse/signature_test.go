@@ -56,3 +56,14 @@ func TestTableExportIsUniqueAndKeyed(t *testing.T) {
 		}
 	}
 }
+
+func TestBareGitIsRead(t *testing.T) {
+	for _, c := range []string{"git --version", "git", "git --help"} {
+		if e := Parse(c).Effect; e != EffectRead {
+			t.Errorf("%q: %s", c, e)
+		}
+	}
+	if e := Parse("git -c core.pager=x log").Segments[0].Effect; e == EffectRead {
+		t.Error("git -c can run programs; it must not be read")
+	}
+}

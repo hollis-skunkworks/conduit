@@ -155,3 +155,15 @@ func TestInstallSnippets(t *testing.T) {
 		t.Errorf("claude must fail closed: %s", s)
 	}
 }
+
+func TestCodexPostOutcomeKeepsNoOutput(t *testing.T) {
+	in := `{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"u","tool_input":{"command":"touch /x"},"tool_response":"touch: cannot touch '/x': Read-only file system\n"}`
+	c, err := ParseCall("codex", []byte(in))
+	if err != nil || !c.IsPost() || c.Outcome == nil {
+		t.Fatalf("%+v %v", c, err)
+	}
+	b, _ := json.Marshal(c.Outcome)
+	if !c.Outcome.Unknown || c.Outcome.Violations["fs_write"] != 1 || strings.Contains(string(b), "touch") {
+		t.Fatalf("%s", b)
+	}
+}
