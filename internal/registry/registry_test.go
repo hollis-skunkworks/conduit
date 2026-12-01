@@ -221,3 +221,18 @@ func TestGatewayBlockMatchesTheRegistrySchema(t *testing.T) {
 		}
 	}
 }
+
+func TestArgvPatternRules(t *testing.T) {
+	s := snap(Entry{ID: "tool:cli/git/stash", Lifecycle: "active", State: "reviewed", HashOK: true, Effective: &Class{Effect: "write", InputDependent: true,
+		Rules: []Rule{{ID: "stash-drop", When: RuleWhen{Argument: "argv", Pattern: "^(drop|clear)$"}, Set: Class{Effect: "destructive"}}}}})
+	p := cmdparse.Parse("git stash drop")
+	v := Overlay(p, s, time.Now())
+	if p.Segments[0].Effect != cmdparse.EffectDestructive || len(v[0].Rules) != 1 {
+		t.Fatalf("drop: %s %+v", p.Segments[0].Effect, v[0])
+	}
+	p = cmdparse.Parse("git stash list")
+	Overlay(p, s, time.Now())
+	if p.Segments[0].Effect == cmdparse.EffectDestructive {
+		t.Fatal("list matched the drop rule")
+	}
+}

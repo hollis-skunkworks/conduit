@@ -112,12 +112,17 @@ func TestApprovalCarriesProvenanceContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctxv, _ := got.Requested.Constraints["context"].(map[string]any)
-	if ctxv == nil || ctxv["schema"] != ContextSchema || ctxv["seat"] != "worker-engineer" || ctxv["role"] != "worker" || ctxv["boundary"] != "harness" {
+	agent, _ := ctxv["agent"].(map[string]any)
+	if ctxv == nil || ctxv["version"] != ContextVersion || agent["seat"] != "worker-engineer" || agent["role"] != "worker" || agent["id"] != "worker-engineer" || agent["harness"] != "codex" {
 		t.Fatalf("context %v", ctxv)
 	}
 	b, _ := json.Marshal(ctxv)
 	segs := ctxv["segments"].([]any)
-	paths := segs[0].(map[string]any)["paths"].([]any)
+	seg := segs[0].(map[string]any)
+	if seg["tool_id"] != "tool:cli/rm" {
+		t.Fatalf("%s", b)
+	}
+	paths := seg["paths"].([]any)
 	if len(paths) != 2 {
 		t.Fatalf("paths %s", b)
 	}
@@ -126,17 +131,15 @@ func TestApprovalCarriesProvenanceContext(t *testing.T) {
 		m := p.(map[string]any)
 		byName[filepath.Base(m["path"].(string))] = m
 	}
-	if pv := byName["notes.tmp"]["provenance"].(map[string]any); pv["created_in_session"] != true || pv["created_by_seat"] != true {
-		t.Errorf("notes.tmp provenance %v", pv)
+	cb, _ := byName["notes.tmp"]["created_by"].(map[string]any)
+	if cb == nil || cb["agent"] != "worker-engineer" || cb["run_id"] == "" {
+		t.Errorf("notes.tmp created_by %v (%s)", cb, b)
 	}
-	if pv := byName["other.tmp"]["provenance"].(map[string]any); pv["created_in_session"] != false {
-		t.Errorf("other.tmp was not created by the session: %v", pv)
+	if _, ok := byName["other.tmp"]["created_by"]; ok {
+		t.Errorf("other.tmp was not created by the agent: %v", byName["other.tmp"])
 	}
-	if ws := ctxv["workspace"].(map[string]any); ws["kind"] != "scratch" {
-		t.Errorf("workspace %v", ws)
-	}
-	if !strings.Contains(string(b), `"op":"delete"`) {
-		t.Errorf("%s", b)
+	if byName["notes.tmp"]["op"] != "delete" || byName["notes.tmp"]["area"] != "tmp" {
+		t.Errorf("%v", byName["notes.tmp"])
 	}
 	_ = gatecrasher.Kind
 }

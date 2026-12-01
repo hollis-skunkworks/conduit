@@ -1,7 +1,10 @@
 package registry
 
 import (
+	"errors"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hollis-labs/tools/conduit/internal/cmdparse"
@@ -136,12 +139,35 @@ func apply(seg *cmdparse.Segment, entries map[string]Entry) (state, tier string,
 	return StateReviewed, c.ApprovalTier, rules, c.SecretAccess == "writes" && !inputDependent
 }
 
-// ruleMatches evaluates a rule's subcommand and flag conditions. A rule with an
-// argument pattern is not evaluated here (Conduit does not match argument values
-// against Registry patterns yet) and so never applies.
+// ruleMatches evaluates a rule's conditions: subcommand, flags_any, and the argv
+// pattern (when.argument "argv" + when.pattern: a Go regex any positional argument
+// may match, shared-services classifier 0.4.0). Other argument conditions are not
+// evaluated and never match, so they cannot loosen anything.
 func ruleMatches(r Rule, sig string, seg *cmdparse.Segment) bool {
 	if r.When.Argument != "" || r.When.Pattern != "" {
-		return false
+		if r.When.Argument != "argv" || r.When.Pattern == "" {
+			return false
+		}
+		if r.When.Subcommand != "" && r.When.Subcommand != sig {
+			return false
+		}
+		re, err := compilePattern(r.When.Pattern)
+		if err != nil {
+			return false
+		}
+		matched := false
+		for _, a := range seg.Positional() {
+			if re.MatchString(a) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+		if len(r.When.FlagsAny) == 0 {
+			return true
+		}
 	}
 	if r.When.Subcommand != "" && r.When.Subcommand != sig {
 		return false
@@ -161,4 +187,30 @@ func ruleMatches(r Rule, sig string, seg *cmdparse.Segment) bool {
 		}
 	}
 	return false
+}
+
+var errPatternTooLong = errors.New("registry rule pattern too long")
+
+var (
+	patMu    sync.Mutex
+	patCache = map[string]*regexp.Regexp{}
+)
+
+// compilePattern compiles a Registry rule pattern once (bounded: patterns over 512
+// bytes are refused).
+func compilePattern(p string) (*regexp.Regexp, error) {
+	patMu.Lock()
+	defer patMu.Unlock()
+	if re, ok := patCache[p]; ok {
+		return re, nil
+	}
+	if len(p) > 512 {
+		return nil, errPatternTooLong
+	}
+	re, err := regexp.Compile(p)
+	if err != nil {
+		return nil, err
+	}
+	patCache[p] = re
+	return re, nil
 }
