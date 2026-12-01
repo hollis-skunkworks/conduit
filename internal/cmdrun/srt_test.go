@@ -103,20 +103,21 @@ func TestSRTNetworkAllowlist(t *testing.T) {
 		t.Skip("set CONDUIT_SRT_NETWORK=1 to test egress")
 	}
 	ws := t.TempDir()
-	r := srtRun(t, ws, SandboxWorkspace, "curl -sS -m 10 -o /dev/null http://example.com")
-	if r.ExitCode == 0 {
+	code := func(r *Result) string { return strings.TrimSpace(string(r.Stdout)) }
+	get := "curl -sS -m 15 -o /dev/null -w '%{http_code}' "
+	// srt's proxy answers a refused plain-HTTP request with 403 (curl exits 0 without -f).
+	if r := srtRun(t, ws, SandboxWorkspace, get+"http://example.com"); code(r) == "200" {
 		t.Error("workspace reached the network")
 	}
-	if r.Violations[ViolationNetwork] == 0 {
-		t.Errorf("refused egress not reported: %v", r.Violations)
+	if r := srtRun(t, ws, SandboxWorkspaceNet, get+"http://example.com"); code(r) != "200" {
+		t.Errorf("workspace-net could not reach an allowed domain: %q", code(r))
 	}
-	r = srtRun(t, ws, SandboxWorkspaceNet, "curl -sS -m 15 -o /dev/null -w '%{http_code}' http://example.com")
-	if r.ExitCode != 0 {
-		t.Error("workspace-net could not reach an allowed domain")
-	}
-	r = srtRun(t, ws, SandboxWorkspaceNet, "curl -sS -m 10 -o /dev/null http://www.wikipedia.org")
-	if r.ExitCode == 0 {
+	if r := srtRun(t, ws, SandboxWorkspaceNet, get+"http://www.wikipedia.org"); code(r) == "200" || code(r) == "301" {
 		t.Error("workspace-net reached a domain off the allowlist")
+	}
+	// A refused HTTPS CONNECT fails the command and is counted as a network violation.
+	if r := srtRun(t, ws, SandboxWorkspace, "curl -sS -m 10 -o /dev/null https://example.com"); r.ExitCode == 0 || r.Violations[ViolationNetwork] == 0 {
+		t.Errorf("refused HTTPS egress: exit %d violations %v", r.ExitCode, r.Violations)
 	}
 	// HTTPS to an allowed domain: logged, not asserted (see docs/gateway.md, Limits).
 	srtRun(t, ws, SandboxWorkspaceNet, "curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com")
