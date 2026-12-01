@@ -121,6 +121,18 @@ type Card struct {
 	// Items are a review's items, each with its outcome once decided.
 	Items   []CardItem   `json:"items,omitempty"`
 	Outcome *CardOutcome `json:"outcome,omitempty"`
+	// Policy is what the policy engine says about the request (docs/policy.md): in shadow
+	// mode, what it would have decided; it never decides in shadow.
+	Policy *CardPolicy `json:"policy,omitempty"`
+}
+
+// CardPolicy is the latest policy evaluation of a request, for a surface to show.
+type CardPolicy struct {
+	Rule     string `json:"rule,omitempty"`
+	Resolve  string `json:"resolve"` // self, agents:approve.<class>, owner
+	Mode     string `json:"mode"`    // shadow
+	Reason   string `json:"reason"`
+	Evidence string `json:"evidence"`
 }
 
 // CardAction is one thing the viewer can do. Decide is the call it makes (POST, JSON body

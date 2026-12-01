@@ -41,6 +41,10 @@ type Client struct {
 	KeyFile  string // the producer's identity key (gatecrasher.approval.submit, gatecrasher.approval.read)
 	Source   string // the producer name Gatecrasher maps the key to; also the decisions' audience
 	OwnerSub string // the owner's registry id: critical decisions must carry it as decider
+	// Policies are the live policy rules whose decisions Conduit accepts in the owner's place
+	// (decider kind policy, sub "policy:<rule>@<version>"), each still verified against the
+	// signature and carrying the owner's graduation. Empty: only the owner decides.
+	Policies []string
 	HTTP     *http.Client
 }
 
@@ -256,11 +260,16 @@ func (c Client) Verify(ctx context.Context, a approvalapi.Approval, req approval
 	if err != nil {
 		return zero, err
 	}
-	return VerifyWith(keys, a, req, c.source(), c.OwnerSub, now)
+	return VerifyWithPolicies(keys, a, req, c.source(), c.OwnerSub, c.Policies, now)
 }
 
 // VerifyWith is Verify with the keys in hand.
 func VerifyWith(keys approvalapi.JWKS, a approvalapi.Approval, req approvalapi.SubmitRequest, audience, owner string, now time.Time) (approvalapi.DecisionClaims, error) {
+	return VerifyWithPolicies(keys, a, req, audience, owner, nil, now)
+}
+
+// VerifyWithPolicies is VerifyWith that also accepts decisions of the listed live policy rules.
+func VerifyWithPolicies(keys approvalapi.JWKS, a approvalapi.Approval, req approvalapi.SubmitRequest, audience, owner string, policies []string, now time.Time) (approvalapi.DecisionClaims, error) {
 	claims, err := approvalapi.VerifyDecision(a.Decision, keys, audience, now)
 	if err != nil {
 		return claims, err
@@ -269,7 +278,7 @@ func VerifyWith(keys approvalapi.JWKS, a approvalapi.Approval, req approvalapi.S
 		return claims, fmt.Errorf("%w: approval_id", approvalapi.ErrMismatch)
 	}
 	if err := claims.Check(approvalapi.Expect{RequestID: req.IdempotencyKey, RequestDigest: req.RequestDigest,
-		Tier: req.Tier, Requested: req.Requested, Owner: owner}); err != nil {
+		Tier: req.Tier, Requested: req.Requested, Owner: owner, Policy: policies}); err != nil {
 		return claims, err
 	}
 	if claims.Narrowed != nil {

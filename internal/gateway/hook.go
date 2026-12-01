@@ -64,6 +64,8 @@ type Call struct {
 	Outcome *Outcome
 	// Seat and Role are what the planter says this hook serves (CONDUIT_SEAT, CONDUIT_ROLE).
 	Seat, Role string
+	// response is a post-tool event's tool response, read only for write provenance (Writes).
+	response any
 }
 
 // BoundaryHarness makes the harness's own sandbox the boundary.
@@ -162,6 +164,7 @@ func ParseCall(harness string, raw []byte) (*Call, error) {
 		}
 		if c.IsPost() {
 			c.Outcome = outcomeOf(m)
+			c.response = m["tool_response"]
 		}
 	}
 	c.ToolInput = c.native

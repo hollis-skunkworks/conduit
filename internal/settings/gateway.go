@@ -26,6 +26,7 @@ import (
 //	      key_file: ""           # a Gatecrasher key with gatecrasher.approval.submit and .read
 //	      source: conduit        # the producer name Gatecrasher maps the key to
 //	      owner_sub: ""          # the owner's registry id; critical decisions must carry it
+//	      accept_policies: []    # live policy rules whose decisions stand in for the owner's (empty: none)
 //	    sandbox:
 //	      backend: ""            # go-sandbox | srt; default go-sandbox on Linux, srt on macOS
 //	      srt_path: ""
@@ -59,6 +60,10 @@ type GatewayGate struct {
 	KeyFile  string `json:"key_file"`
 	Source   string `json:"source"`
 	OwnerSub string `json:"owner_sub"`
+	// AcceptPolicies lists the policy rules (ids, e.g. own-tmp-delete) whose live decisions
+	// Conduit accepts in the owner's place. Ships empty; a rule is added only after the owner
+	// graduated it in Gatecrasher.
+	AcceptPolicies []string `json:"accept_policies"`
 }
 
 // GatewaySandbox selects the sandbox backend.

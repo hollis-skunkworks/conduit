@@ -24,12 +24,15 @@ func (c *cmd) hook(args []string) int {
 	if len(args) > 0 && args[0] == "install" {
 		return c.hookInstall(args[1:])
 	}
+	if len(args) == 2 && args[1] == "--writes" {
+		return c.hookWrites(args[0])
+	}
 	boundary := ""
 	if len(args) == 3 && (args[1] == "--boundary" || args[1] == "-boundary") {
 		boundary, args = args[2], args[:1]
 	}
 	if len(args) != 1 || (boundary != "" && boundary != gateway.BoundaryHarness) {
-		return c.fail("usage: conduit hook claude|codex|gemini|antigravity [--boundary harness]  (reads the hook event on stdin)\n       conduit hook install <harness> [-boundary harness] [-conduit PATH] [-env NAME=VALUE]...")
+		return c.fail("usage: conduit hook claude|codex|gemini|antigravity [--boundary harness | --writes]  (reads the hook event on stdin)\n       conduit hook install <harness> [-boundary harness] [-conduit PATH] [-env NAME=VALUE]...")
 	}
 	block := func(reason string) int {
 		msg, code := gateway.FailClosed(reason)
@@ -237,6 +240,28 @@ func (c *cmd) registryCmd(args []string) int {
 		fmt.Fprintln(c.out, string(b))
 	default:
 		return c.fail("unknown registry command %q", args[0])
+	}
+	return ExitOK
+}
+
+// maxWriteHookInput bounds a write tool's post-tool event, which carries the file content.
+const maxWriteHookInput = 32 << 20
+
+// hookWrites records what a harness's own write tool did to files (its post-tool
+// event: paths and create/change/delete, never contents) for provenance. It never
+// blocks or changes the call: every outcome exits 0.
+func (c *cmd) hookWrites(harness string) int {
+	raw, err := io.ReadAll(io.LimitReader(c.in, maxWriteHookInput+1))
+	if err == nil && len(raw) <= maxWriteHookInput {
+		if call, perr := gateway.ParseCall(harness, raw); perr == nil {
+			call.Seat, call.Role = os.Getenv("CONDUIT_SEAT"), os.Getenv("CONDUIT_ROLE")
+			if _, rerr := c.svc.RecordWrites(call); rerr != nil {
+				fmt.Fprintf(c.err, "conduit gateway: could not record the write: %v\n", rerr)
+			}
+		}
+	}
+	if gateway.CanonicalHarness(harness) == gateway.Antigravity {
+		_, _ = c.out.Write([]byte("{}\n"))
 	}
 	return ExitOK
 }

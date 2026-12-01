@@ -48,7 +48,8 @@ func gatewayOption(g settings.Gateway, dirs appdirs.Dirs, getenv func(string) st
 	return service.WithGateway(service.GatewayConfig{
 		Policy:   pol,
 		Snapshot: service.SnapshotLoader(snapFile),
-		Gate:     gatecrasher.Client{URL: g.Gatecrasher.URL, KeyFile: g.Gatecrasher.KeyFile, Source: g.Gatecrasher.Source, OwnerSub: g.Gatecrasher.OwnerSub},
+		Gate: gatecrasher.Client{URL: g.Gatecrasher.URL, KeyFile: g.Gatecrasher.KeyFile, Source: g.Gatecrasher.Source, OwnerSub: g.Gatecrasher.OwnerSub,
+			Policies: g.Gatecrasher.AcceptPolicies},
 		Critical: g.Critical, Wait: g.Wait(), Binary: selfBinary(), Env: env, MaxApprovals: g.MaxApprovals,
 		Registry: registry.Client{URL: g.Registry.URL, TokenFile: g.Registry.TokenFile}, SnapshotFile: snapFile,
 		Observe: g.Registry.Observe, ObserveGateway: g.Registry.ObserveGatewayFields, ObserveWindow: g.Registry.Window(),
