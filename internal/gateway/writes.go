@@ -16,8 +16,8 @@ const (
 
 // writeTools are each harness's own file-writing tools (the post-tool hook matcher's names).
 var writeTools = map[string][]string{
-	ClaudeCode:  {"Write", "Edit", "MultiEdit", "NotebookEdit"},
-	Codex:       {"apply_patch"}, // Codex also matches it as Write and Edit, but sends apply_patch
+	ClaudeCode: {"Write", "Edit", "MultiEdit", "NotebookEdit"},
+	Codex:      {"apply_patch"}, // Codex also matches it as Write and Edit, but sends apply_patch
 	// agy 1.x sends write_file and edit_file (args Path, verified live 2026-12-01) and delete_file; the older
 	// names are kept for builds that still use them.
 	Antigravity: {"write_file", "edit_file", "delete_file", "write_to_file", "replace_file_content", "multi_replace_file_content"},
