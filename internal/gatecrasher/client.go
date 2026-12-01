@@ -65,6 +65,9 @@ type Request struct {
 	Principal string // who submitted the run
 	Session   string
 	TTL       time.Duration
+	// Context is the policy-engine context (conduit.context/1-draft), carried in
+	// requested.constraints.context and so covered by the request digest.
+	Context map[string]any
 }
 
 // Build makes the submit body and its digest.
@@ -93,6 +96,9 @@ func (c Client) Build(r Request, now time.Time) (approvalapi.SubmitRequest, erro
 		Purpose:   purpose(r),
 		Evidence:  approvalapi.Evidence{SessionID: r.Session, PolicyRule: "conduit-gateway-critical"},
 		ExpiresAt: now.Add(ttl).UTC().Truncate(time.Second),
+	}
+	if r.Context != nil {
+		req.Requested.Constraints["context"] = r.Context
 	}
 	d, err := req.Digest()
 	if err != nil {

@@ -40,11 +40,11 @@ func profile(name string, protect []string) (sandbox.Profile, error) {
 		// go-sandbox always binds its workspace writable and refuses to protect the
 		// workspace root. So applySandbox hands it a private scratch directory as
 		// the workspace and grants the real working directory as a read-only path.
-		return sandbox.Profile{ID: name, Subprocess: true}, nil
+		return sandbox.Profile{ID: name, Subprocess: true, FS: sandbox.FSSpec{Read: readPaths(), Write: cacheWrite()}}, nil
 	case SandboxWorkspace:
-		return sandbox.Profile{ID: name, FS: sandbox.FSSpec{Read: []string{"workspace"}, Write: []string{"workspace"}}, Subprocess: true}, nil
+		return sandbox.Profile{ID: name, FS: sandbox.FSSpec{Read: append([]string{"workspace"}, readPaths()...), Write: append([]string{"workspace"}, cacheWrite()...)}, Subprocess: true}, nil
 	case SandboxWorkspaceNet:
-		return sandbox.Profile{ID: name, FS: sandbox.FSSpec{Read: []string{"workspace"}, Write: []string{"workspace"}}, Net: true, Subprocess: true}, nil
+		return sandbox.Profile{ID: name, FS: sandbox.FSSpec{Read: append([]string{"workspace"}, readPaths()...), Write: append([]string{"workspace"}, cacheWrite()...)}, Net: true, Subprocess: true}, nil
 	case SandboxProtect:
 		var existing []string
 		for _, p := range protect {
@@ -76,7 +76,7 @@ func applySandbox(cmd *exec.Cmd, name, workspace string, protect []string, tag *
 	if err != nil {
 		return nil, err
 	}
-	p.FS.Read = []string{workspace}
+	p.FS.Read = append([]string{workspace}, p.FS.Read...)
 	inner, err := sandbox.Apply(cmd, p, scratch)
 	if err != nil {
 		_ = os.RemoveAll(scratch)
@@ -88,4 +88,13 @@ func applySandbox(cmd *exec.Cmd, name, workspace string, protect []string, tag *
 		}
 		_ = os.RemoveAll(scratch)
 	}, nil
+}
+
+// cacheWrite is the shared sandbox cache, when one is configured.
+func cacheWrite() []string {
+	if c := sandboxConfig().CacheDir; c != "" {
+		_ = os.MkdirAll(c, 0o700)
+		return []string{c}
+	}
+	return nil
 }

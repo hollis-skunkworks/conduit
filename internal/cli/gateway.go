@@ -51,6 +51,7 @@ func (c *cmd) hook(args []string) int {
 		return block(err.Error())
 	}
 	call.Boundary = boundary
+	call.Seat, call.Role = os.Getenv("CONDUIT_SEAT"), os.Getenv("CONDUIT_ROLE")
 	res, err := c.svc.Gate(c.ctx, call)
 	if err != nil {
 		if call.IsPost() {
@@ -153,7 +154,7 @@ func (c *cmd) gate(args []string) int {
 	switch d.Action {
 	case gateway.Deny:
 		return ExitDenied
-	case gateway.Approve:
+	case gateway.Approve, gateway.Split:
 		return ExitAsk
 	case gateway.Allow, gateway.Sandbox:
 	}

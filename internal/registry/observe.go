@@ -119,7 +119,7 @@ func (a *Aggregate) Observation(from, to time.Time, withGateway bool) map[string
 var violationKinds = map[string]string{"fs_write": "write", "fs_read": "read", "network": "network", "fs_denied": "read_or_write", "other": "other"}
 
 // verdictNames maps gateway actions onto the Registry's verdict vocabulary.
-var verdictNames = map[string]string{"allow": "allow", "sandbox": "sandbox", "approve": "ask", "deny": "deny"}
+var verdictNames = map[string]string{"allow": "allow", "sandbox": "sandbox", "approve": "ask", "deny": "deny", "split": "split"}
 
 // gatewayBlock renders tool_observation/1's "gateway" counts (shared-services #79).
 func (a *Aggregate) gatewayBlock() map[string]any {

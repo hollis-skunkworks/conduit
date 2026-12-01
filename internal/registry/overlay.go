@@ -24,11 +24,13 @@ const (
 type SegmentView struct {
 	Tool  string `json:"tool,omitempty"`
 	State string `json:"registry"`
-	// Tier is the reviewed approval_tier (with matching rules applied), "" when none applies.
+	// Tier is the reviewed approval_tier, for the record. It does not set the runtime
+	// tier: that comes from effects (owner decision, CW-20261201-0037).
 	Tier string `json:"registry_tier,omitempty"`
-	// ExecOnly is true when the reviewed classification is critical only because it
-	// executes code (no destructive effect, spend or secret writes).
-	ExecOnly bool `json:"exec_only,omitempty"`
+	// Rules are the ids of the Registry flag rules this invocation matched.
+	Rules []string `json:"rules,omitempty"`
+	// SecretWrite is true when the reviewed, unconditional classification writes secrets.
+	SecretWrite bool `json:"secret_write,omitempty"`
 }
 
 // MapEffect maps a classification/2 effect onto Conduit's effect classes.
@@ -47,15 +49,6 @@ func MapEffect(e string) (cmdparse.Effect, bool) {
 		return cmdparse.EffectDestructive, true
 	}
 	return "", false
-}
-
-var tierRank = map[string]int{"": 0, "ground": 1, "elevated": 2, "critical": 3}
-
-func maxTier(a, b string) string {
-	if tierRank[b] > tierRank[a] {
-		return b
-	}
-	return a
 }
 
 // Overlay applies the snapshot to a parsed command, in place, and returns a view
@@ -83,7 +76,7 @@ func Overlay(p *cmdparse.Parsed, s *Snapshot, now time.Time) []SegmentView {
 		case stale:
 			v.State = StateStale
 		default:
-			v.State, v.Tier, v.ExecOnly = apply(seg, s.Entries)
+			v.State, v.Tier, v.Rules, v.SecretWrite = apply(seg, s.Entries)
 		}
 		out[i] = v
 	}
@@ -91,52 +84,56 @@ func Overlay(p *cmdparse.Parsed, s *Snapshot, now time.Time) []SegmentView {
 	return out
 }
 
-func apply(seg *cmdparse.Segment, entries map[string]Entry) (state, tier string, execOnly bool) {
+func apply(seg *cmdparse.Segment, entries map[string]Entry) (state, tier string, rules []string, secretWrite bool) {
 	e, ok := entries[seg.Tool]
 	switch {
 	case !ok:
-		return StateUnknown, "", false
+		return StateUnknown, "", nil, false
 	case e.Lifecycle == "archived" || e.Lifecycle == "deleted":
-		return StateArchived, "", false
+		return StateArchived, "", nil, false
 	case e.State == StateReviewed && !e.HashOK:
-		return StateHashMismatch, "", false
+		return StateHashMismatch, "", nil, false
 	case e.Effective == nil:
 		if e.Proposed != nil {
-			return StateProposed, "", false
+			return StateProposed, "", nil, false
 		}
-		return StateUnreviewed, "", false
+		return StateUnreviewed, "", nil, false
 	}
 	c := e.Effective
 	reg, known := MapEffect(c.Effect)
 	if !known {
-		return StateUnreviewed, "", false
+		return StateUnreviewed, "", nil, false
 	}
-	base, tableKnows := cmdparse.TableEffect(seg.Bin, seg.Sub)
-	raised := seg.Effect != cmdparse.EffectUnknown && (!tableKnows || seg.Effect.Rank() > base.Rank())
+	// An input-dependent classification states the worst case over all flags and
+	// arguments. For a binary Conduit rates itself, its per-invocation, flag-aware
+	// rating decides; the Registry's effect fills in for what Conduit does not know,
+	// and matched Registry flag rules raise it (owner decision, CW-20261201-0037).
+	_, tableKnows := cmdparse.TableEffect(seg.Bin, seg.Sub)
+	inputDependent := c.InputDependent || len(c.Rules) > 0
 	eff := reg
-	if raised {
-		eff = cmdparse.MaxEffect(eff, seg.Effect)
+	seg.EffectSource = "registry"
+	if inputDependent && tableKnows && seg.Effect != cmdparse.EffectUnknown {
+		eff, seg.EffectSource = seg.Effect, "table"
+	} else if seg.Effect != cmdparse.EffectUnknown {
+		// a reviewed, unconditional effect replaces the table's rating of the binary;
+		// a raise from this invocation's flags, redirects or scripts stays when higher
+		base, _ := cmdparse.TableEffect(seg.Bin, seg.Sub)
+		if seg.Effect.Rank() > base.Rank() {
+			eff = cmdparse.MaxEffect(eff, seg.Effect)
+		}
 	}
-	tier = c.ApprovalTier
 	sig := strings.TrimPrefix(seg.Tool, cmdparse.ToolPrefix)
 	for _, r := range c.Rules {
 		if !ruleMatches(r, sig, seg) {
 			continue
 		}
-		if re, ok := MapEffect(r.Set.Effect); ok {
-			eff = cmdparse.MaxEffect(eff, re)
+		if re, ok := MapEffect(r.Set.Effect); ok && re.Rank() > eff.Rank() {
+			eff, seg.EffectSource = re, "registry-rule"
 		}
-		tier = maxTier(tier, r.Set.ApprovalTier)
-	}
-	if eff.Rank() > reg.Rank() && eff == seg.Effect {
-		seg.EffectSource = "table"
-	} else {
-		seg.EffectSource = "registry"
+		rules = append(rules, r.ID)
 	}
 	seg.Effect = eff
-	execOnly = tier == "critical" && eff == cmdparse.EffectExec &&
-		c.SecretAccess != "writes" && (c.Spend == "" || c.Spend == "none") && (c.Destructive == nil || !*c.Destructive)
-	return StateReviewed, tier, execOnly
+	return StateReviewed, c.ApprovalTier, rules, c.SecretAccess == "writes" && !inputDependent
 }
 
 // ruleMatches evaluates a rule's subcommand and flag conditions. A rule with an

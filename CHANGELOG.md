@@ -9,7 +9,19 @@ section before running the repository release script. No releases are tagged yet
 
 ## Unreleased
 
+### Changed
+
+- Gateway runtime tiers come from Registry effects and flag rules, not the review's approval tier (owner decision,
+  CW-20261201-0037). Input-dependent classifications defer to Conduit's per-invocation rating.
+
 ### Added
+
+- Compound lines are judged per segment: a critical statement among others is refused without an approval request,
+  with a reply naming what to run separately. A per-session approval budget (`max_approvals`, default 3 per 30 minutes).
+- Approval requests carry `constraints.context` (`conduit.context/1-draft`): seat, role, workspace, paths and refs
+  touched, and provenance from Conduit's history. The first submit is stored and resubmitted unchanged.
+- Sandboxes see toolchains read-only and share a writable cache (GOCACHE, GOMODCACHE via an offline-first GOPROXY,
+  npm cache). Codex approvals answer immediately and resume on re-run. Migration 00004.
 
 - **CLI gateway** (docs/gateway.md). `conduit hook claude|codex|gemini|antigravity` decides each harness shell call at its
   PreToolUse hook. Ground calls are allowed and recorded. Elevated calls are rewritten to `conduit run --gateway` in the

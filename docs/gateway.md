@@ -31,6 +31,9 @@ needs, and Conduit's records must not be writable from inside an agent's sandbox
   never output. If the wait ends first, the command is refused with the approval id, and running the same command again
   resumes the same approval. Elevated commands are allowed as written; gate events record their sandbox as
   `harness:codex`.
+- **Codex approvals never block.** A blocked tool call looks hung and Codex cancels it. So the hook files the approval (or
+  finds the existing one), waits at most 2 seconds for a decision already made, and otherwise refuses with "sent to the owner
+  as apr_…; run the same command again". A re-run picks up the decision.
 
 ## For agents
 
@@ -56,16 +59,24 @@ unwrapped first, so every segment counts.
 | read / none, nothing risky | ground | allow |
 | write, exec, unknown program, unparseable or opaque construct, env/flag/path risks | elevated | sandbox `workspace` |
 | network (or a network command made destructive, such as `git push --force`) | elevated / critical | sandbox `workspace-net` |
-| destructive, `sudo`, a Registry-reviewed critical classification (other than "executes code" alone) | critical | approve |
+| destructive (including spend), `sudo`, or a Registry classification that writes secrets | critical | approve |
 | an operator `ask` rule in the gateway policy | critical | approve |
 | the built-in deny floor (`rm -rf /`, `curl … \| sh`, `dd of=/dev/…`, `mkfs`, …) or a `deny` rule | — | deny |
 
+- **Tiers come from effects** (owner decision 2026-12-01, CW-20261201-0037). The Registry's `approval_tier` says who may
+  approve a classification; it is recorded with each decision but never sets the runtime tier. Read-only is ground even when
+  reviewed as critical. A matched Registry flag rule counts through the effect it sets: a destructive rule makes it critical,
+  an exec rule makes it elevated.
 - **Sandbox choice.** The profile is the least confining one the command needs: `ro` for reads that must be confined,
   `workspace` for writes, `workspace-net` when any segment talks to the network. An operator rule's `sandbox:` can only make
   it stricter.
-- **Registry "critical" because the tool executes code** (`go test`, `make`, `python script.py`): runs as elevated in a mandatory
-  sandbox, because the sandbox bounds the code it runs. A Registry tier that is critical for destructive effects, spend or
-  secret writes stays critical.
+- **Compound lines are judged per segment.** A line is split into top-level statements on `;`, `&&` and `||`; a pipeline
+  stays one statement. If a critical statement shares a line with others, the line is refused without running anything and
+  without asking anyone. The reply names the statement that needs approval and tells the agent to run the rest on its own,
+  so read-only work never waits on the owner.
+- **Approval budget.** One harness session may send at most `max_approvals` distinct commands for approval in 30 minutes
+  (default 3). A repeat of the same command resumes its approval and does not count. Past the budget, critical commands are
+  refused with a reason and nothing is sent.
 
 ## Effects from the Registry
 
@@ -82,7 +93,8 @@ Conduit reads `/v1/snapshot` the way mcp-gateway does:
 
 | Registry state | Effect used |
 |---|---|
-| reviewed, hash matches | the Registry's effect replaces the table's rating of the binary and subcommand. A raise Conduit made from flags, redirects or scripts (`--force`, `sed -i`, `> file`) is kept if it is higher. A matching `flags_any` rule can only raise it. |
+| reviewed, hash matches, unconditional | the Registry's effect replaces the table's rating of the binary and subcommand. A raise Conduit made from flags, redirects or scripts (`--force`, `sed -i`, `> file`) is kept if it is higher. A matching `flags_any` rule can only raise it. |
+| reviewed, hash matches, input-dependent (`input_dependent` or flag rules) | the reviewed effect is the worst case over all arguments, so Conduit's per-invocation rating decides for a binary it knows (`git branch -a` reads, `git branch -D` deletes); the Registry's effect fills in for binaries Conduit doesn't know, and matched flag rules raise it. |
 | proposed only | Conduit's tables. The proposal is recorded, not applied: it is a suggestion for review. |
 | hash mismatch, archived, stale, no snapshot | Conduit's tables |
 | no record (`unknown`) | Conduit's tables. The tool is listed in the gate event's `unknown`, and an unknown program is elevated (sandboxed). |
@@ -117,6 +129,17 @@ The Registry accepts `tool_observe` only from a configured principal, and only f
 are reported in the publication result until the Registry registers drafts for them (see Limits).
 
 ## Approvals (critical tier)
+
+**Request context for the policy engine** (draft, `conduit.context/1-draft`, agreed on CW-20261201-0036 before it is
+frozen). Every `command_run` carries `requested.constraints.context`:
+- run, gate event, harness, session, agent, seat and role (from the planted `CONDUIT_SEAT` and `CONDUIT_ROLE`), boundary;
+- cwd and workspace kind (`scratch`, `worktree`, `seat-work`, `repo`, `home`, `other`) with the git root and branch;
+- per segment: its tool, effect, tier, Registry state and matched rules, the paths it writes or deletes (with whether they
+  are inside the cwd or git root and tracked by git), the git refs it creates, deletes or pushes, and the remote;
+- provenance for each path and ref from Conduit's own records: did this session or this seat create it earlier (a write,
+  `touch`, `mkdir`, `cp`, `git clone` or `worktree add`; a branch from `switch -c`, `checkout -b` or `branch <name>`).
+
+The first submit's exact request is stored with the run, so a resumed approval resubmits it unchanged.
 
 A critical run is stored as `pending` and submitted to Gatecrasher, so all approvals stay in one queue:
 
@@ -181,6 +204,17 @@ own sessions, merge the printed block into your user settings yourself.
 | `workspace` | system read-only, cwd writable, home hidden, no network | writes to cwd and scratch; credential directories unreadable; no network |
 | `workspace-net` | as workspace, plus the network (no domain filter) | as workspace, plus the `network_allow` domains only |
 | `protect` | the whole host, Conduit's state read-only, network | home, cwd and temporary directories writable, Conduit's state not writable, `network_allow` |
+
+**Toolchains and caches.** bwrap hides the home directory, so the usual toolchain locations that exist are bound
+read-only into every confined profile: `~/.local/go`, `~/.local/node`, `~/go/bin`, `~/go/pkg/mod`, `~/.cargo`, `~/.rustup`
+and `/usr/local/go` (`sandbox.read_paths` overrides the list). Confined commands share a writable cache
+(`<data dir>/sandbox-cache`, `sandbox.cache_dir`):
+- `GOCACHE`, `GOMODCACHE` (filled from the host's download cache through a `file://` `GOPROXY` first, so builds work
+  offline in `workspace`), `npm_config_cache` and `XDG_CACHE_HOME`;
+- `GOTOOLCHAIN=local`.
+
+Binding paths under `$HOME` gives the sandbox a throwaway home skeleton: a write to `~` inside a sandbox succeeds there but
+is discarded; it never reaches the host. Credentials (`~/.ssh` and the rest of home) stay invisible.
 
 **Violations.** On macOS, srt tags every kernel denial of a run with a per-run tag, and Conduit adds a nonce so the tag is
 unique. After a failed run, Conduit reads that run's denials from the unified log (`log show`), and each line names the

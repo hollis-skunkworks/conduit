@@ -47,6 +47,9 @@ const (
 	Sandbox Action = "sandbox" // run through conduit run in the named sandbox profile
 	Approve Action = "approve" // held for the owner's approval
 	Deny    Action = "deny"    // never runs
+	// Split: a compound line whose critical statement must be run on its own; refused
+	// without an approval request.
+	Split Action = "split"
 )
 
 // Decision is the gateway's answer for one command.
@@ -61,6 +64,30 @@ type Decision struct {
 	Views   []registry.SegmentView `json:"registry,omitempty"`
 	// Unknown lists tools the Registry has no record of: a draft is wanted.
 	Unknown []string `json:"unknown,omitempty"`
+	// Segments is the per-segment evaluation, in command order.
+	Segments []SegmentDecision `json:"segments,omitempty"`
+	// Split is set when a compound line mixes a critical statement with others: the
+	// statements, and which of them need approval. The line is refused without asking
+	// anyone, so the agent can run the rest without waiting (CW-20261201-0037).
+	Split []Statement `json:"split,omitempty"`
+}
+
+// SegmentDecision is one simple command's evaluation.
+type SegmentDecision struct {
+	Text   string          `json:"text"`
+	Tool   string          `json:"tool,omitempty"`
+	Effect cmdparse.Effect `json:"effect"`
+	Tier   Tier            `json:"tier"`
+	Why    string          `json:"why,omitempty"`
+	Stmt   int             `json:"stmt"` // which top-level statement it belongs to
+}
+
+// Statement is a top-level command of a line (split on ;, && and ||; a pipeline
+// stays one statement).
+type Statement struct {
+	Text     string `json:"text"`
+	Tier     Tier   `json:"tier"`
+	Critical bool   `json:"critical"`
 }
 
 // baselineRules are the policy's generic rule ids; a reason with any other rule
@@ -122,6 +149,7 @@ func Decide(p *cmdparse.Parsed, d policy.Decision, views []registry.SegmentView)
 	}
 
 	tier := Ground
+	stmt := 0
 	needWrite, needNet := false, false
 	for i := range p.Segments {
 		s := &p.Segments[i]
@@ -139,6 +167,10 @@ func Decide(p *cmdparse.Parsed, d policy.Decision, views []registry.SegmentView)
 		if why != "" && t != Ground {
 			out.Reasons = append(out.Reasons, string(t)+": "+oneLine(s.Raw)+": "+why)
 		}
+		if s.Depth == 0 && i > 0 && (s.Op == ";" || s.Op == "&&" || s.Op == "||" || s.Op == "&") {
+			stmt++
+		}
+		out.Segments = append(out.Segments, SegmentDecision{Text: strings.TrimRight(oneLine(s.Raw), " ;&|"), Tool: s.Tool, Effect: s.Effect, Tier: t, Why: why, Stmt: stmt})
 		tier = maxTier(tier, t)
 		if base, ok := cmdparse.TableEffect(s.Bin, s.Sub); ok && base == cmdparse.EffectNetwork {
 			needNet = true // git push --force is destructive, and still a network call
@@ -176,8 +208,37 @@ func Decide(p *cmdparse.Parsed, d policy.Decision, views []registry.SegmentView)
 		out.Action, out.Sandbox = Sandbox, profile
 	case Critical:
 		out.Action, out.Sandbox = Approve, profile
+		out.Split = splitStatements(out.Segments)
 	}
 	return out
+}
+
+// splitStatements returns the top-level statements of a line when it has more than
+// one and at least one of them is not critical; nil otherwise.
+func splitStatements(segs []SegmentDecision) []Statement {
+	var st []Statement
+	for _, s := range segs {
+		for len(st) <= s.Stmt {
+			st = append(st, Statement{Tier: Ground})
+		}
+		cur := &st[s.Stmt]
+		if cur.Text == "" {
+			cur.Text = s.Text
+		} else if !strings.Contains(cur.Text, s.Text) {
+			cur.Text += " | " + s.Text
+		}
+		cur.Tier = maxTier(cur.Tier, s.Tier)
+		cur.Critical = cur.Tier == Critical
+	}
+	if len(st) < 2 {
+		return nil
+	}
+	for _, x := range st {
+		if !x.Critical {
+			return st
+		}
+	}
+	return nil
 }
 
 // segmentTier rates one segment.
@@ -203,20 +264,8 @@ func segmentTier(s *cmdparse.Segment, v registry.SegmentView) (Tier, string) {
 	if s.Has("sudo") {
 		t, why = Critical, "elevated privileges (sudo)"
 	}
-	switch v.Tier {
-	case "critical":
-		if v.ExecOnly {
-			// Critical only because it runs code: the mandatory sandbox bounds that.
-			if t == Ground {
-				t, why = Elevated, "Registry: executes code"
-			}
-		} else {
-			t, why = Critical, "Registry: critical"
-		}
-	case "elevated":
-		if t == Ground {
-			t, why = Elevated, "Registry: elevated"
-		}
+	if v.SecretWrite {
+		t, why = Critical, "Registry: writes secrets"
 	}
 	return t, why
 }

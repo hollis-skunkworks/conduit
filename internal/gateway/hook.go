@@ -62,6 +62,8 @@ type Call struct {
 	Boundary string
 	// Outcome is a PostToolUse event's summary (exit code, error flag); never output.
 	Outcome *Outcome
+	// Seat and Role are what the planter says this hook serves (CONDUIT_SEAT, CONDUIT_ROLE).
+	Seat, Role string
 }
 
 // BoundaryHarness makes the harness's own sandbox the boundary.
