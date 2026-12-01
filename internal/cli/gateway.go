@@ -24,8 +24,12 @@ func (c *cmd) hook(args []string) int {
 	if len(args) > 0 && args[0] == "install" {
 		return c.hookInstall(args[1:])
 	}
-	if len(args) != 1 {
-		return c.fail("usage: conduit hook claude|codex|gemini|antigravity  (reads the hook event on stdin)\n       conduit hook install <harness> [-conduit PATH] [-env NAME=VALUE]...")
+	boundary := ""
+	if len(args) == 3 && (args[1] == "--boundary" || args[1] == "-boundary") {
+		boundary, args = args[2], args[:1]
+	}
+	if len(args) != 1 || (boundary != "" && boundary != gateway.BoundaryHarness) {
+		return c.fail("usage: conduit hook claude|codex|gemini|antigravity [--boundary harness]  (reads the hook event on stdin)\n       conduit hook install <harness> [-boundary harness] [-conduit PATH] [-env NAME=VALUE]...")
 	}
 	block := func(reason string) int {
 		msg, code := gateway.FailClosed(reason)
@@ -41,11 +45,25 @@ func (c *cmd) hook(args []string) int {
 	}
 	call, err := gateway.ParseCall(args[0], raw)
 	if err != nil {
+		if gateway.IsPostEvent(raw) {
+			return ExitOK // a post-tool event cannot block anything; never fail the call over it
+		}
 		return block(err.Error())
 	}
+	call.Boundary = boundary
 	res, err := c.svc.Gate(c.ctx, call)
 	if err != nil {
+		if call.IsPost() {
+			fmt.Fprintf(c.err, "conduit gateway: could not record the outcome: %v\n", err)
+			return ExitOK
+		}
 		return block(err.Error())
+	}
+	if call.IsPost() {
+		if call.Harness == gateway.Antigravity {
+			_, _ = c.out.Write([]byte("{}\n"))
+		}
+		return ExitOK
 	}
 	out, err := call.Encode(res.Reply)
 	if err != nil {
@@ -64,6 +82,7 @@ func (c *cmd) hookInstall(args []string) int {
 	fs.SetOutput(c.err)
 	bin := fs.String("conduit", "", "absolute path of the conduit binary (default: this one)")
 	timeout := fs.Int("timeout", 600, "hook timeout in seconds (a critical command waits for approval inside the call)")
+	boundary := fs.String("boundary", "", "harness: the harness's own sandbox is the boundary (Codex); Conduit decides, records and routes approvals")
 	var env multiFlag
 	fs.Var(&env, "env", "NAME=VALUE set for the hook (SUBSTRATE_CONFIG, CONDUIT_DATA_DIR); repeatable")
 	if len(args) == 0 {
@@ -79,7 +98,7 @@ func (c *cmd) hookInstall(args []string) int {
 	if *bin == "" {
 		*bin = selfPath()
 	}
-	snippet, err := gateway.InstallSnippet(harness, gateway.InstallOptions{Binary: *bin, Env: env, Timeout: time.Duration(*timeout) * time.Second})
+	snippet, err := gateway.InstallSnippet(harness, gateway.InstallOptions{Binary: *bin, Env: env, Timeout: time.Duration(*timeout) * time.Second, Boundary: *boundary})
 	if err != nil {
 		return c.fail("%v", err)
 	}

@@ -61,9 +61,9 @@ func profile(name string, protect []string) (sandbox.Profile, error) {
 // applySandbox wraps cmd in the named profile. An unknown profile, a missing
 // backend or a refusal is an error: a required sandbox never degrades to
 // running unconfined.
-func applySandbox(cmd *exec.Cmd, name, workspace string, protect []string) (cleanup func(), err error) {
+func applySandbox(cmd *exec.Cmd, name, workspace string, protect []string, tag *string) (cleanup func(), err error) {
 	if SandboxBackend() == BackendSRT {
-		return applySRT(cmd, name, workspace, protect)
+		return applySRT(cmd, name, workspace, protect, tag)
 	}
 	p, err := profile(name, protect)
 	if err != nil {

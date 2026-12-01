@@ -31,6 +31,9 @@ const (
 	StateDenied    = "denied"
 	StateCancelled = "canceled"
 	StateExpired   = "expired"
+	// StateDelegated: approved, and executed by the harness inside its own sandbox
+	// (harness boundary); its outcome arrives from the post-tool hook.
+	StateDelegated = "delegated"
 )
 
 // Run is the CommandRun record.

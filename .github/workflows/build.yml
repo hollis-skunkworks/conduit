@@ -79,7 +79,46 @@ jobs:
           GOARCH=amd64 go build ./...
       - name: Tests
         run: go test -count=1 -timeout=12m ./...
+      - name: srt TLS and violation diagnostics (informational)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          mkdir -p /tmp/w && cd /tmp/w
+          base='{"network":{"allowedDomains":["example.com"],"deniedDomains":[]},"filesystem":{"denyRead":["~/.ssh"],"allowRead":[],"allowWrite":["/tmp/w"],"denyWrite":[]}}'
+          echo "$base" > /tmp/s.json
+          echo "$base" | python3 -c 'import json,sys;d=json.load(sys.stdin);d["enableWeakerNetworkIsolation"]=True;print(json.dumps(d))' > /tmp/weak.json
+          which -a curl; curl --version | head -2; ls -la /etc/ssl/cert.pem
+          security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain > /tmp/roots.pem; grep -c BEGIN /tmp/roots.pem
+          cat > /tmp/g.go <<'GO'
+          package main
+          import ("fmt";"net/http";"os")
+          func main(){ r,err:=http.Get("https://example.com"); if err!=nil {fmt.Println("go err:",err); os.Exit(1)}; fmt.Println("go",r.StatusCode)}
+          GO
+          (cd /tmp && go mod init g >/dev/null 2>&1; go build -o /tmp/gget /tmp/g.go)
+          try() { echo "=== $1"; shift; srt --settings "$@" 2>&1 | tail -3; echo "exit=$?"; }
+          C='curl -sS -m 15 -o /dev/null -w "%{http_code}\n" https://example.com'
+          try "A default /usr/bin/curl" /tmp/s.json -c "/usr/bin/curl -sS -m 15 -o /dev/null -w '%{http_code}\n' https://example.com"
+          try "B CURL_CA_BUNDLE=/etc/ssl/cert.pem" /tmp/s.json -c "CURL_CA_BUNDLE=/etc/ssl/cert.pem /usr/bin/curl -sS -m 15 -o /dev/null -w '%{http_code}\n' https://example.com"
+          try "C SSL_CERT_FILE=roots.pem" /tmp/s.json -c "SSL_CERT_FILE=/tmp/roots.pem CURL_CA_BUNDLE=/tmp/roots.pem /usr/bin/curl -sS -m 15 -o /dev/null -w '%{http_code}\n' https://example.com"
+          try "D weak (trustd)" /tmp/weak.json -c "/usr/bin/curl -sS -m 15 -o /dev/null -w '%{http_code}\n' https://example.com"
+          try "E go default" /tmp/s.json -c "/tmp/gget"
+          try "F go SSL_CERT_FILE" /tmp/s.json -c "SSL_CERT_FILE=/tmp/roots.pem /tmp/gget"
+          try "G go weak" /tmp/weak.json -c "/tmp/gget"
+          try "H python" /tmp/s.json -c "python3 -c 'import urllib.request;print(urllib.request.urlopen(\"https://example.com\").status)'"
+          try "I node" /tmp/s.json -c "node -e 'fetch(\"https://example.com\").then(r=>console.log(\"node\",r.status)).catch(e=>console.log(\"node err\",e.cause&&e.cause.code||e.message))'"
+          try "J git ls-remote" /tmp/s.json -c "git ls-remote https://example.com 2>&1 | head -2"
+          try "K env" /tmp/s.json -c "env | grep -i -E 'proxy|ssl|cert|tmpdir|sandbox' | sed 's/:[^@]*@/:***@/'"
+          echo "=== violations"
+          start=$(date "+%Y-%m-%d %H:%M:%S")
+          srt --settings /tmp/s.json -c "cat ~/.ssh/known_hosts; echo x > ~/conduit-diag-y; ls ~/.ssh; /usr/bin/curl -sS -m 5 https://www.wikipedia.org -o /dev/null" 2>&1 | tail -5
+          sleep 3
+          log show --start "$start" --predicate 'eventMessage CONTAINS "_SBX"' --style compact 2>&1 | grep -v "^Timestamp" | cut -c1-400 | tail -30
+          echo "=== log show (all sandbox)"
+          log show --start "$start" --predicate 'sender == "Sandbox"' --style compact 2>&1 | cut -c1-300 | tail -20
       - name: srt sandbox proof (verbose)
+        if: always()
         run: go test -count=1 -v -run 'TestSRT|TestGatewayRunConfines|TestCriticalRunWaits' ./internal/cmdrun/ ./internal/service/
   artifact:
     needs: check

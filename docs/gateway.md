@@ -17,6 +17,21 @@ agent ─ Bash / exec_command / run_shell_command / run_command
    deny      refuse; never runs
 ```
 
+## Boundaries: whose sandbox confines a command
+
+Each harness runs under one boundary. Sandboxes are never nested: a harness sandbox forbids the user namespaces bwrap
+needs, and Conduit's records must not be writable from inside an agent's sandbox.
+
+- **Conduit boundary** (Claude Code, Antigravity): elevated commands are rewritten to `conduit run --gateway` and run in a
+  Conduit sandbox (bwrap on Linux, srt on macOS).
+- **Harness boundary** (Codex: `conduit hook codex --boundary harness`; owner decision 2026-12-01): Codex's own sandbox
+  confines every command, and Conduit decides, records and routes approvals. The hook runs outside Codex's sandbox, so it
+  records gate events and holds a critical command in the hook until the owner's verified Gatecrasher decision, then lets
+  Codex run it unchanged (the run is `delegated`). A PostToolUse hook records each call's outcome: exit code and failure,
+  never output. If the wait ends first, the command is refused with the approval id, and running the same command again
+  resumes the same approval. Elevated commands are allowed as written; gate events record their sandbox as
+  `harness:codex`.
+
 ## For agents
 
 - **Use your shell tool as usual.** Ground commands run unchanged. Elevated commands come back rewritten so they run inside
@@ -153,7 +168,7 @@ the harness's configuration.
 | Claude Code | `settings.json` hooks (fleet: `/etc/claude-code/managed-settings.json` or `/Library/Application Support/ClaudeCode/managed-settings.json`, with `allowManagedHooksOnly`) | `PreToolUse` / `Bash` | `"onFailure": "block"`, plus exit 2 on any internal error | yes |
 | Codex | `hooks.json` in `CODEX_HOME` (fleet: `/etc/codex`, `requirements.toml` `allow_managed_hooks_only`) | `PreToolUse` / `^(Bash\|exec_command\|shell\|local_shell)$` | exit 2 on any internal error. Codex itself fails open on a hook crash or timeout | no: a critical command is rewritten to wait for Gatecrasher, or denied |
 | Gemini CLI | `settings.json` (fleet: `/etc/gemini-cli/settings.json`) | `BeforeTool` / `run_shell_command` | exit 2 | no |
-| Antigravity (`agy`) | `hooks.json` in `~/.gemini/config/` or a workspace `.agents/` | `PreToolUse` / `run_command` | exit 2 (failure behaviour otherwise undocumented) | yes, but not used |
+| Antigravity (`agy`) | `.agents/hooks.json` in the working directory (git or not), or `~/.gemini/config/` | `PreToolUse` and `PostToolUse` / `run_command` | natively: verified live, a hook crash, invalid JSON, exit 2 or timeout all block the call | yes, but not used |
 
 Planted agents get the hook from the planter (agent-system `bin/render.py`, a profile's `conduit_gateway` setting). For your
 own sessions, merge the printed block into your user settings yourself.
@@ -167,9 +182,35 @@ own sessions, merge the printed block into your user settings yourself.
 | `workspace-net` | as workspace, plus the network (no domain filter) | as workspace, plus the `network_allow` domains only |
 | `protect` | the whole host, Conduit's state read-only, network | home, cwd and temporary directories writable, Conduit's state not writable, `network_allow` |
 
-Neither backend reports violations directly. Conduit infers them per attempt from the failed command's error output: a
-read-only file system or "operation not permitted" counts as a write, "permission denied" as a read, a DNS or connection
-refusal as network. Treat the counts as a lower bound.
+**Violations.** On macOS, srt tags every kernel denial of a run with a per-run tag, and Conduit adds a nonce so the tag is
+unique. After a failed run, Conduit reads that run's denials from the unified log (`log show`), and each line names the
+operation:
+
+- `file-read*` counts as `fs_read`;
+- `file-write*` counts as `fs_write`;
+- `network*` counts as `network`;
+- anything else counts as `other`.
+
+Elsewhere, or when the log has no lines, Conduit estimates from the error output: a read-only file system is `fs_write`, a
+DNS or connection refusal is `network`, and "operation not permitted" or "permission denied" is `fs_denied`. The error does
+not say read or write, so Conduit does not guess. Treat estimates as a lower bound.
+
+**TLS inside srt (macOS).** srt keeps macOS's `trustd` service unreachable, because srt documents it as an exfiltration
+path. Clients that verify certificates through the Security framework therefore fail inside the sandbox. Conduit builds a
+CA bundle from the system root keychains and `/etc/ssl/cert.pem`, caches it under the user cache directory, and exports it
+to file-based TLS clients (curl, Python, Node, git, pip, cargo) through the standard trust variables, so HTTPS to allowed
+domains verifies. The allowlist still applies. Node's fetch also gets `NODE_USE_ENV_PROXY=1`, because without srt's proxy it
+cannot even resolve names. Go binaries verify only through the Security framework; they need `sandbox.allow_trustd: true`,
+which turns on srt's `enableWeakerNetworkIsolation` for the network profiles only. It is off by default.
+
+Measured on the GitHub macOS runner (srt 0.0.83), HTTPS to an allowed domain:
+
+| Client | srt alone | `/etc/ssl/cert.pem` | Conduit's root bundle | trustd allowed |
+|---|---|---|---|---|
+| `/usr/bin/curl` | fails | fails | works | fails |
+| Python urllib | works | — | works | — |
+| git | fails | — | works (`GIT_SSL_CAINFO`) | — |
+| Go | fails | fails (ignored) | fails (ignored) | works |
 
 ## Code mode (Nanite), later
 
@@ -197,9 +238,14 @@ each command as its own run, so the per-command tier and sandbox apply, rather t
 - Hooks see the command the agent asked for, not what it does. The sandbox is the boundary. A command that is allowed (ground)
   runs unconfined; anything it starts in the background, or a script written earlier and run by a read-looking command, is
   beyond the hook. Kernel-level bypass auditing is a follow-up (CW-20261201-0028).
-- Native shells cannot all be switched off. Claude Code can deny `Bash` outright, which leaves only `exec_run`. Codex, Gemini CLI
-  and Antigravity have no confirmed way to remove their shell tool, so the hook is the checkpoint there.
-- Antigravity hook argument values may arrive JSON-encoded. The adapter accepts both forms and answers in the same one.
+- Native shells cannot all be switched off. Claude Code can deny `Bash` outright, which leaves only `exec_run`. Antigravity can
+  too: verified live, `permissions.deny: ["command(*)"]` blocks `run_command`. That also blocks the hook's rewritten
+  commands, so on a gateway seat the hook itself is the checkpoint, and it fails closed. Codex and Gemini CLI have no
+  confirmed off switch.
+- Antigravity hook input carries plain strings (verified live). The adapter also accepts JSON-encoded values, as seen in
+  conversation logs.
+- Codex fails open if a hook crashes or times out. Codex also skips untrusted user hooks silently, which the planter's
+  `codex-hook-trust` covers.
 - Registry argument `pattern` rules are not evaluated yet. A rule with an argument condition never applies, so it cannot loosen
   anything.
 - A Registry classification is bound to the record's definition hash, not to the local binary's help output.

@@ -11,9 +11,10 @@ import (
 
 // InstallOptions shape the hook command a harness runs.
 type InstallOptions struct {
-	Binary  string
-	Env     []string // NAME=VALUE
-	Timeout time.Duration
+	Binary   string
+	Env      []string // NAME=VALUE
+	Timeout  time.Duration
+	Boundary string // "" (Conduit sandboxes) or "harness" (the harness's own sandbox is the boundary)
 }
 
 // HookCommand is the shell command a harness runs for its hook.
@@ -35,7 +36,11 @@ func HookCommand(harness string, o InstallOptions) (string, error) {
 		return "", err
 	}
 	arg := map[string]string{ClaudeCode: "claude", Codex: "codex", GeminiCLI: "gemini", Antigravity: "antigravity"}[harness]
-	return strings.Join(append(parts, b, "hook", arg), " "), nil
+	parts = append(parts, b, "hook", arg)
+	if o.Boundary == BoundaryHarness {
+		parts = append(parts, "--boundary", BoundaryHarness)
+	}
+	return strings.Join(parts, " "), nil
 }
 
 // HookConfig is the harness's own hook configuration for the gateway, as a JSON
@@ -61,20 +66,21 @@ func HookConfig(harness string, o InstallOptions) (map[string]any, error) {
 			"hooks":   []any{map[string]any{"type": "command", "command": cmd, "timeout": secs, "onFailure": "block"}},
 		}}}}, nil
 	case Codex:
-		return map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{
-			"matcher": "^(" + strings.Join(shellTools[Codex], "|") + ")$",
-			"hooks":   []any{map[string]any{"type": "command", "command": cmd, "timeout": secs}},
-		}}}}, nil
+		m := "^(" + strings.Join(shellTools[Codex], "|") + ")$"
+		return map[string]any{"hooks": map[string]any{
+			"PreToolUse":  []any{map[string]any{"matcher": m, "hooks": []any{map[string]any{"type": "command", "command": cmd, "timeout": secs}}}},
+			"PostToolUse": []any{map[string]any{"matcher": m, "hooks": []any{map[string]any{"type": "command", "command": cmd, "timeout": 30}}}},
+		}}, nil
 	case GeminiCLI:
 		return map[string]any{"hooks": map[string]any{"BeforeTool": []any{map[string]any{
 			"matcher": "run_shell_command",
 			"hooks":   []any{map[string]any{"name": "conduit-gateway", "type": "command", "command": cmd, "timeout": secs * 1000}},
 		}}}}, nil
 	case Antigravity:
-		return map[string]any{"conduit-gateway": map[string]any{"PreToolUse": []any{map[string]any{
-			"matcher": "run_command",
-			"hooks":   []any{map[string]any{"type": "command", "command": cmd, "timeout": secs}},
-		}}}}, nil
+		return map[string]any{"conduit-gateway": map[string]any{
+			"PreToolUse":  []any{map[string]any{"matcher": "run_command", "hooks": []any{map[string]any{"type": "command", "command": cmd, "timeout": secs}}}},
+			"PostToolUse": []any{map[string]any{"matcher": "run_command", "hooks": []any{map[string]any{"type": "command", "command": cmd, "timeout": 30}}}},
+		}}, nil
 	}
 	return nil, fmt.Errorf("unsupported harness %q", harness)
 }

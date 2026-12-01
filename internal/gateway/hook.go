@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	hooks "github.com/hollis-labs/libs/harness/core/interception/hooks"
+
+	"github.com/hollis-labs/tools/conduit/internal/cmdrun"
 )
 
 // Harness names, as the Registry spells them (contracts.CanonicalHarness).
@@ -53,7 +55,45 @@ type Call struct {
 	native map[string]any
 	// encoded is true when Antigravity sent argument values JSON-encoded.
 	encoded bool
+	// Boundary says what confines the commands of this seat: "" (Conduit: elevated
+	// commands are rewritten into a Conduit sandbox) or "harness" (the harness's own
+	// sandbox is the boundary; Conduit decides, records and routes approvals, and
+	// leaves the command as written). Set by the planter (`conduit hook <h> --boundary harness`).
+	Boundary string
+	// Outcome is a PostToolUse event's summary (exit code, error flag); never output.
+	Outcome *Outcome
 }
+
+// BoundaryHarness makes the harness's own sandbox the boundary.
+const BoundaryHarness = "harness"
+
+// Outcome is what a post-tool event says about a finished call: never its output.
+type Outcome struct {
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Failed   bool   `json:"failed"`
+	Error    string `json:"error,omitempty"` // a short, redacted error class from the harness
+	// Unknown is true when the harness reported only output (Codex): no exit status.
+	Unknown bool `json:"unknown,omitempty"`
+	// Violations counts sandbox refusals seen in the harness's output (counts only).
+	Violations map[string]int `json:"violations,omitempty"`
+}
+
+// IsPostEvent reports whether a raw hook payload is a post-tool event.
+func IsPostEvent(raw []byte) bool {
+	var m struct {
+		A string `json:"hook_event_name"`
+		B string `json:"hookEventName"`
+	}
+	_ = json.Unmarshal(raw, &m)
+	switch m.A + m.B {
+	case "PostToolUse", "AfterTool":
+		return true
+	}
+	return false
+}
+
+// IsPost reports whether the event is a post-tool event.
+func (c *Call) IsPost() bool { return c.Event == hooks.EventPostToolUse }
 
 // IsShell reports whether the call is one of the harness's shell tools with a command.
 func (c *Call) IsShell() bool {
@@ -75,6 +115,10 @@ func ParseCall(harness string, raw []byte) (*Call, error) {
 	c := &Call{Harness: h}
 	c.Event = hooks.EventPreToolUse
 	str := func(k string) string { s, _ := m[k].(string); return s }
+	switch ev := str("hook_event_name") + str("hookEventName"); ev {
+	case "PostToolUse", "AfterTool":
+		c.Event = hooks.EventPostToolUse
+	}
 	switch h {
 	case Antigravity:
 		c.SessionID, c.Cwd, c.TranscriptPath = str("conversationId"), str("cwd"), str("transcriptPath")
@@ -88,6 +132,10 @@ func ParseCall(harness string, raw []byte) (*Call, error) {
 		c.native = args
 		c.Command, c.encoded = agyString(args["CommandLine"])
 		c.Dir, _ = agyString(args["Cwd"])
+		if c.IsPost() {
+			e := str("error")
+			c.Outcome = &Outcome{Failed: e != "", Error: firstWords(e)}
+		}
 	default:
 		c.SessionID, c.Cwd, c.TranscriptPath, c.PermissionMode = str("session_id"), str("cwd"), str("transcript_path"), str("permission_mode")
 		c.ToolName, c.ToolUseID, c.Agent = str("tool_name"), str("tool_use_id"), str("agent_id")
@@ -109,6 +157,9 @@ func ParseCall(harness string, raw []byte) (*Call, error) {
 		}
 		if d, ok := in["workdir"].(string); ok && d != "" { // codex exec_command
 			c.Dir = d
+		}
+		if c.IsPost() {
+			c.Outcome = outcomeOf(m)
 		}
 	}
 	c.ToolInput = c.native
@@ -241,4 +292,60 @@ func clone(m map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// outcomeOf reads an exit code or error from a post-tool payload without keeping
+// any output: Claude Code tool_response {stdout, stderr, interrupted}, Codex
+// tool_response (exit_code / exitCode when present), Gemini {error}.
+func outcomeOf(m map[string]any) *Outcome {
+	o := &Outcome{}
+	resp := m["tool_response"]
+	if s, ok := resp.(string); ok { // some harnesses send the response as a JSON string
+		var v any
+		if json.Unmarshal([]byte(s), &v) == nil {
+			resp = v
+		} else {
+			// Codex: the command's output text only. No exit status; count sandbox refusals in
+			// it (the harness's sandbox is the boundary) and keep nothing of the text.
+			o.Unknown = true
+			o.Violations = cmdrun.Violations(&cmdrun.Result{Sandbox: "harness", ExitCode: 1, Stderr: []byte(s)})
+			return o
+		}
+	}
+	if r, ok := resp.(map[string]any); ok {
+		for _, k := range []string{"exit_code", "exitCode", "exit_status"} {
+			if n, ok := r[k].(json.Number); ok {
+				if i, err := n.Int64(); err == nil {
+					v := int(i)
+					o.ExitCode = &v
+					o.Failed = v != 0
+				}
+			}
+		}
+		if e, ok := r["error"].(string); ok && e != "" {
+			o.Failed, o.Error = true, firstWords(e)
+		}
+		if b, ok := r["interrupted"].(bool); ok && b {
+			o.Failed, o.Error = true, "interrupted"
+		}
+	}
+	if e, ok := m["error"].(string); ok && e != "" {
+		o.Failed, o.Error = true, firstWords(e)
+		// Claude Code PostToolUseFailure: "Exit code N ..."
+		var n int
+		if _, err := fmt.Sscanf(e, "Exit code %d", &n); err == nil {
+			o.ExitCode = &n
+		}
+	}
+	return o
+}
+
+// firstWords keeps an error's first few words (e.g. "Exit code 1"), enough to
+// classify it, never the output that may follow.
+func firstWords(e string) string {
+	f := strings.Fields(e)
+	if len(f) > 4 {
+		f = f[:4]
+	}
+	return strings.Join(f, " ")
 }

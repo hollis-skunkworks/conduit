@@ -1,6 +1,7 @@
 package cmdrun
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"sync"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -29,6 +31,11 @@ type SandboxConfig struct {
 	// NetworkAllow is the domain allowlist srt applies to the network profiles
 	// (workspace-net, protect). bwrap profiles with network have no domain filter.
 	NetworkAllow []string
+	// AllowTrustd lets sandboxed programs reach macOS's trustd (srt
+	// enableWeakerNetworkIsolation). Programs that verify TLS only through the
+	// Security framework (Go binaries) need it; srt documents it as an exfiltration
+	// path, so it is off unless the operator turns it on.
+	AllowTrustd bool
 }
 
 var (
@@ -79,7 +86,8 @@ func sandboxConfig() SandboxConfig {
 // allowed unless denied, writes are denied unless allowed, the network is denied
 // unless a domain is allowed).
 type SRTConfig struct {
-	Network struct {
+	EnableWeakerNetworkIsolation bool `json:"enableWeakerNetworkIsolation,omitempty"`
+	Network                      struct {
 		AllowedDomains []string `json:"allowedDomains"`
 		DeniedDomains  []string `json:"deniedDomains"`
 	} `json:"network"`
@@ -130,7 +138,7 @@ func SRTSettings(name, workspace, scratch string, protect, netAllow []string) (S
 }
 
 // applySRT runs cmd (bash -c COMMAND) under srt with the profile's settings.
-func applySRT(cmd *exec.Cmd, name, workspace string, protect []string) (func(), error) {
+func applySRT(cmd *exec.Cmd, name, workspace string, protect []string, tag *string) (func(), error) {
 	cfg := sandboxConfig()
 	srt := cfg.SRTPath
 	if srt == "" {
@@ -153,6 +161,7 @@ func applySRT(cmd *exec.Cmd, name, workspace string, protect []string) (func(), 
 		cleanup()
 		return nil, err
 	}
+	set.EnableWeakerNetworkIsolation = cfg.AllowTrustd && (name == SandboxWorkspaceNet || name == SandboxProtect)
 	b, _ := json.Marshal(set)
 	file := filepath.Join(scratch, ".srt-settings.json")
 	if err = os.WriteFile(file, b, 0o600); err != nil {
@@ -164,10 +173,39 @@ func applySRT(cmd *exec.Cmd, name, workspace string, protect []string) (func(), 
 		cleanup()
 		return nil, err
 	}
+	// A per-run nonce leads the command srt wraps, so the log tag srt attaches to this
+	// run's sandbox denials (CMD64_<base64 of the first 100 bytes>_END) is unique to it.
+	wrapped := ": conduit-" + filepath.Base(scratch) + "; /bin/bash -c " + inner
+	if tag != nil {
+		*tag = SRTLogTag(wrapped)
+	}
 	cmd.Path = srt
-	cmd.Args = []string{srt, "--settings", file, "-c", "/bin/bash -c " + inner}
+	cmd.Args = []string{srt, "--settings", file, "-c", wrapped}
 	cmd.Env = append(cmd.Env, "TMPDIR="+scratch)
+	// TLS inside srt: trustd is unreachable, so point file-based TLS clients at the
+	// system roots (a caller's own trust settings win).
+	if ca := caBundle(); ca != "" {
+		for _, v := range caTrustVars {
+			if !hasEnv(cmd.Env, v) {
+				cmd.Env = append(cmd.Env, v+"="+ca)
+			}
+		}
+	}
+	// Node's fetch ignores HTTP(S)_PROXY unless told to use them; without the proxy
+	// it cannot resolve names inside srt at all.
+	if !hasEnv(cmd.Env, "NODE_USE_ENV_PROXY") {
+		cmd.Env = append(cmd.Env, "NODE_USE_ENV_PROXY=1")
+	}
 	return cleanup, nil
+}
+
+// SRTLogTag is the tag srt attaches to the sandbox denials of a command
+// (sandbox-utils encodeSandboxedCommand: base64 of the first 100 bytes).
+func SRTLogTag(command string) string {
+	if len(command) > 100 {
+		command = command[:100]
+	}
+	return "CMD64_" + base64.StdEncoding.EncodeToString([]byte(command)) + "_END"
 }
 
 // Violation classes, reported per attempt and aggregated into Registry observations.
@@ -175,17 +213,39 @@ const (
 	ViolationFSWrite = "fs_write"
 	ViolationFSRead  = "fs_read"
 	ViolationNetwork = "network"
+	// ViolationFSDenied is a refused file operation whose kind the error text does not
+	// say ("Operation not permitted", "Permission denied"): read or write.
+	ViolationFSDenied = "fs_denied"
+	// ViolationOther is a refused operation that is not a file or the network (srt
+	// log: mach-lookup, process-exec, ...).
+	ViolationOther = "other"
 )
+
+// ClassifyDenyOperation maps a macOS sandbox operation (from a "deny(1) <op> <target>"
+// log line) onto a violation class.
+func ClassifyDenyOperation(op string) string {
+	switch {
+	case strings.HasPrefix(op, "file-read"):
+		return ViolationFSRead
+	case strings.HasPrefix(op, "file-write"), strings.HasPrefix(op, "file-link"):
+		return ViolationFSWrite
+	case strings.HasPrefix(op, "network"):
+		return ViolationNetwork
+	}
+	return ViolationOther
+}
 
 var (
-	reVioWrite = regexp.MustCompile(`(?i)read-only file system|operation not permitted`)
-	reVioRead  = regexp.MustCompile(`(?i)permission denied`)
-	reVioNet   = regexp.MustCompile(`(?i)could not resolve host|temporary failure in name resolution|network is unreachable|name or service not known|nodename nor servname|dial tcp: lookup|getaddrinfo (eai_again|enotfound)|connection blocked|blocked by (the )?(sandbox|network allowlist)|proxy.*\b403\b|\b403\b.*proxy|connect tunnel failed, response 403`)
+	reVioWrite  = regexp.MustCompile(`(?i)read-only file system`)
+	reVioDenied = regexp.MustCompile(`(?i)operation not permitted|permission denied`)
+	reVioNet    = regexp.MustCompile(`(?i)could not resolve host|temporary failure in name resolution|network is unreachable|name or service not known|nodename nor servname|dial tcp: lookup|getaddrinfo (eai_again|enotfound)|connection blocked|blocked by (the )?(sandbox|network allowlist)|proxy.*\b403\b|\b403\b.*proxy|connect tunnel failed, response 403`)
 )
 
-// Violations estimates what a sandbox refused from a failed run's stderr tail.
-// Neither bwrap nor the srt command line reports violations directly, so these
-// are the error messages a refused operation produces: a lower bound, by class.
+// Violations estimates what a sandbox refused from a failed run's stderr tail: a
+// lower bound, by class. Only a read-only file system names the operation (a
+// write); "operation not permitted" and "permission denied" could be either, and
+// are counted as fs_denied rather than guessed. On macOS with srt the kernel log
+// replaces this estimate with exact operations (logViolations).
 func Violations(r *Result) map[string]int {
 	if r == nil || r.Sandbox == "" || r.ExitCode == 0 {
 		return nil
@@ -198,8 +258,8 @@ func Violations(r *Result) map[string]int {
 	if n := len(reVioWrite.FindAllIndex(tail, -1)); n > 0 {
 		out[ViolationFSWrite] = n
 	}
-	if n := len(reVioRead.FindAllIndex(tail, -1)); n > 0 {
-		out[ViolationFSRead] = n
+	if n := len(reVioDenied.FindAllIndex(tail, -1)); n > 0 {
+		out[ViolationFSDenied] = n
 	}
 	if n := len(reVioNet.FindAllIndex(tail, -1)); n > 0 {
 		out[ViolationNetwork] = n
@@ -208,4 +268,18 @@ func Violations(r *Result) map[string]int {
 		return nil
 	}
 	return out
+}
+
+// caTrustVars are the per-tool CA-file variables (the set srt itself uses for its
+// TLS-termination CA).
+var caTrustVars = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO",
+	"PIP_CERT", "CARGO_HTTP_CAINFO", "AWS_CA_BUNDLE", "DENO_CERT"}
+
+func hasEnv(env []string, name string) bool {
+	for _, kv := range env {
+		if strings.HasPrefix(kv, name+"=") {
+			return true
+		}
+	}
+	return false
 }

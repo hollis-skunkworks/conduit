@@ -135,12 +135,13 @@ func Run(ctx context.Context, sp Spec) (res *Result, err error) {
 	cmd.Stdin = nil
 
 	res = &Result{ScrubbedEnv: scrubbed, Started: time.Now(), ExitCode: -1}
+	var sbxTag string // srt: the log tag of this run's sandbox denials
 	if sp.Sandbox != "" && sp.Sandbox != SandboxNone {
 		ws := sp.Dir
 		if ws == "" {
 			ws, _ = os.Getwd()
 		}
-		cleanup, err := applySandbox(cmd, sp.Sandbox, ws, sp.Protect)
+		cleanup, err := applySandbox(cmd, sp.Sandbox, ws, sp.Protect, &sbxTag)
 		if err != nil {
 			res.SandboxErr = err.Error()
 			res.StartErr = "sandbox: " + err.Error()
@@ -209,6 +210,17 @@ func Run(ctx context.Context, sp Spec) (res *Result, err error) {
 	res.StdoutBytes, res.StderrBytes = out.total, errc.total
 	res.Truncated = out.total > int64(limit) || errc.total > int64(limit)
 	res.Violations = Violations(res)
+	if sbxTag != "" && res.ExitCode != 0 {
+		// srt on macOS: the kernel's deny lines for this run name each operation exactly.
+		if v, ok := logViolations(sbxTag, res.Started.Add(-time.Second)); ok {
+			// The kernel log names file operations exactly; network refusals come from srt's
+			// userland proxy and never reach it, so those stay as seen in the error output.
+			if n := res.Violations[ViolationNetwork]; n > 0 && v[ViolationNetwork] == 0 {
+				v[ViolationNetwork] = n
+			}
+			res.Violations = v
+		}
+	}
 	return res, nil
 }
 

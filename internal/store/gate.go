@@ -25,14 +25,16 @@ type GateEvent struct {
 	Sandbox  string
 	Reasons  string // JSON list
 	RunID    string
+	ToolUse  string // the harness's tool-call id
+	Outcome  string // JSON: the post-tool outcome (exit code, failed), "" until it arrives
 }
 
 // InsertGateEvent records a gateway decision.
 func (s *Store) InsertGateEvent(e *GateEvent) error {
-	_, err := s.exec(`INSERT INTO gate_events(id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.exec(`INSERT INTO gate_events(id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.ID, ts(e.At), e.Harness, e.Session, e.Agent, e.Tool, e.Cwd, e.Command, orJSON(e.Tools), orJSON(e.Registry), orJSON(e.Unknown),
-		e.Effect, e.Tier, e.Action, e.Sandbox, orJSON(e.Reasons), e.RunID)
+		e.Effect, e.Tier, e.Action, e.Sandbox, orJSON(e.Reasons), e.RunID, e.ToolUse)
 	return err
 }
 
@@ -42,13 +44,13 @@ func (s *Store) LinkGateEvent(id, runID string) error {
 	return err
 }
 
-const gateCols = `id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id`
+const gateCols = `id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,outcome`
 
 func scanGate(sc interface{ Scan(...any) error }) (*GateEvent, error) {
 	var e GateEvent
 	var at string
 	if err := sc.Scan(&e.ID, &at, &e.Harness, &e.Session, &e.Agent, &e.Tool, &e.Cwd, &e.Command, &e.Tools, &e.Registry, &e.Unknown,
-		&e.Effect, &e.Tier, &e.Action, &e.Sandbox, &e.Reasons, &e.RunID); err != nil {
+		&e.Effect, &e.Tier, &e.Action, &e.Sandbox, &e.Reasons, &e.RunID, &e.ToolUse, &e.Outcome); err != nil {
 		return nil, err
 	}
 	e.At = parseTS(at)
@@ -99,4 +101,39 @@ func (s *Store) GateApproval(runID string) (string, error) {
 		return "", ErrNotFound
 	}
 	return id, err
+}
+
+// SetGateOutcome records a post-tool outcome on the newest event of this harness
+// session with this tool-call id that has none yet. It returns the event, or
+// ErrNotFound when no event matches (a call the gateway did not see).
+func (s *Store) SetGateOutcome(harness, session, toolUse, outcome string) (*GateEvent, error) {
+	if toolUse == "" {
+		return nil, ErrNotFound
+	}
+	e, err := scanGate(s.queryRow(`SELECT `+gateCols+` FROM gate_events WHERE harness=? AND session=? AND tool_use_id=? AND outcome='' ORDER BY at DESC LIMIT 1`,
+		harness, session, toolUse))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.exec(`UPDATE gate_events SET outcome=? WHERE id=?`, outcome, e.ID); err != nil {
+		return nil, err
+	}
+	e.Outcome = outcome
+	return e, nil
+}
+
+// FindGatewayRun returns the newest gateway run of a session for exactly this
+// command and directory that is still pending or approved and was created after
+// since, so a repeated call resumes the same approval instead of filing another.
+func (s *Store) FindGatewayRun(principal, session, cwd, command string, since time.Time) (*Run, error) {
+	r, err := scanRun(s.queryRow(`SELECT `+runCols+` FROM runs WHERE principal=? AND session=? AND cwd=? AND command=? AND policy_mode='gateway'
+		AND state IN (?,?) AND created_at>=? AND legacy=0 ORDER BY created_at DESC LIMIT 1`,
+		principal, session, cwd, command, StatePending, StateApproved, ts(since)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return r, err
 }
