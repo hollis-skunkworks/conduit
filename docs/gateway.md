@@ -136,13 +136,19 @@ Gatecrasher ships its top-level `context` field. It is covered by the request di
 - `run_id`, `session_id`, `agent` `{id, seat, harness, role}` (seat and role from the planted `CONDUIT_SEAT` and
   `CONDUIT_ROLE`; the agent id is the seat, or `harness:session` when none), `cwd`;
 - `workspace` `{root, repo, branch, worktree, worktree_owner_run}`;
-- `segments[]`: `{tool_id, effects[], flags[] (names only), paths[], resources[]}`:
+- `segments[]`: `{tool_id, effects[], flags[] (names only), paths[], resources[], paths_complete, matched_rules[]}`:
   - each path is `{path, op: read|write|delete|exec, area: tmp|scratch|worktree|workspace|other, created_by?}`. Paths are
     absolute and resolved; a path only known at run time is `""`, which never satisfies an ownership rule;
   - each resource is a branch or worktree `{kind, id, op, created_by?}`;
+  - `paths_complete` is true only when Conduit lists every path the segment writes or deletes: its tool's file operands
+    are modeled (rm, mv, cp, touch, mkdir, tee, sed -i, chmod, git clone/worktree add, echo/printf/cat redirects) or it only
+    reads, no path is only known at run time, and the directory relative paths resolve against is known. Conduit follows
+    `cd`/`pushd` through a line (`cd /tmp/x && rm a` names `/tmp/x/a`); after a cd it cannot follow, relative paths are `""`.
+    Any other tool that writes (python, make, npm, ...) is `false`;
+  - `matched_rules` are the Registry rule ids matched on the segment (`[]` for none);
 - `created_by` `{agent, run_id, at}` is set only when Conduit's own gate-event history shows the same agent created the path
   or ref: a write, `touch`, `mkdir`, `cp`, `git clone` or `worktree add`; a branch from `switch -c`, `checkout -b` or
-  `branch <name>`;
+  `branch <name>`; or that the agent's own harness write tool created the file (below);
 - `evidence[]` (pointers Gatecrasher verifies itself) is empty for now.
 
 The first submit's exact request is stored with the run, so a resumed approval resubmits it unchanged.
@@ -159,6 +165,10 @@ Conduit long-polls `/await`, then verifies the decision before moving the run:
 - the Ed25519 JWS against `/api/gate/v1/jwks.json`, with audience `conduit`;
 - the request id, digest and tier;
 - that the decider is the configured owner, as a human. A narrowed decision is refused.
+- or, only for a rule listed in `gateway.gatecrasher.accept_policies`, a live policy decision: decider kind `policy`, sub
+  `policy:<rule>@<version>`, with the signed `policy` explanation naming that rule and the owner's graduation (the approval
+  id of his `policy-graduation` decision). The list ships empty: a rule is added only after the owner graduated it in
+  Gatecrasher. A run a policy approved records `approved_by: policy:<rule>@<version>`.
 
 Only then does the run move to `approved` (`approval: gatecrasher:<id>`, `approved_by: <owner sub>`). The gateway policy is
 re-checked before it executes. Conduit's own `conduit approve` (password, terminal only) remains for non-gateway runs.
@@ -204,6 +214,19 @@ the harness's configuration.
 | Codex | `hooks.json` in `CODEX_HOME` (fleet: `/etc/codex`, `requirements.toml` `allow_managed_hooks_only`) | `PreToolUse` / `^(Bash\|exec_command\|shell\|local_shell)$` | exit 2 on any internal error. Codex itself fails open on a hook crash or timeout | no: a critical command is rewritten to wait for Gatecrasher, or denied |
 | Gemini CLI | `settings.json` (fleet: `/etc/gemini-cli/settings.json`) | `BeforeTool` / `run_shell_command` | exit 2 | no |
 | Antigravity (`agy`) | `.agents/hooks.json` in the working directory (git or not), or `~/.gemini/config/` | `PreToolUse` and `PostToolUse` / `run_command` | natively: verified live, a hook crash, invalid JSON, exit 2 or timeout all block the call | yes, but not used |
+
+**Write provenance (post-tool, never blocks).** `conduit hook <harness> --writes` on the harness's own file-writing tools
+records which agent created, changed or deleted which file, so `created_by` covers files an agent wrote without a shell
+command. It reads paths and the create/change signal only, never file contents, and always exits 0 without output that
+changes the call (Antigravity gets `{}`).
+
+| Harness | Event / matcher | Created when |
+|---|---|---|
+| Claude Code | `PostToolUse` / `Write\|Edit\|MultiEdit\|NotebookEdit` | the Write result says `type: create` |
+| Codex | `PostToolUse` / `^apply_patch$` | the patch says `*** Add File` (or `*** Move to`) |
+| Antigravity | `PostToolUse` / `write_to_file`, `replace_file_content`, `multi_replace_file_content` | never claimed (no create signal); recorded as a change |
+
+A file another tool changed later keeps its creator; an edited file has none.
 
 Planted agents get the hook from the planter (agent-system `bin/render.py`, a profile's `conduit_gateway` setting). For your
 own sessions, merge the printed block into your user settings yourself.

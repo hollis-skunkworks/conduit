@@ -9,10 +9,11 @@ import (
 
 // digestInput is the object the request digest covers.
 type digestInput struct {
-	Principal Principal    `json:"principal"`
-	Requested Requested    `json:"requested"`
-	Tier      Tier         `json:"tier"`
-	Items     []digestItem `json:"items,omitempty"`
+	Principal Principal       `json:"principal"`
+	Requested Requested       `json:"requested"`
+	Tier      Tier            `json:"tier"`
+	Items     []digestItem    `json:"items,omitempty"`
+	Context   *RequestContext `json:"context,omitempty"`
 }
 
 // digestItem is what the digest covers of a review item: its id, the producer's digest
@@ -35,7 +36,11 @@ func RequestDigest(p Principal, r Requested, t Tier) (string, error) {
 // the list of {"id", "digest", "fields"} of each item in request order (fields {} when
 // absent). Without items it is RequestDigest, so no earlier digest changes.
 func RequestDigestItems(p Principal, r Requested, t Tier, items []Item) (string, error) {
-	in := digestInput{Principal: p, Requested: r, Tier: t}
+	return requestDigest(p, r, t, items, nil)
+}
+
+func requestDigest(p Principal, r Requested, t Tier, items []Item, c *RequestContext) (string, error) {
+	in := digestInput{Principal: p, Requested: r, Tier: t, Context: c}
 	for _, it := range items {
 		f := it.Fields
 		if f == nil {
@@ -62,7 +67,13 @@ func RequestDigestItems(p Principal, r Requested, t Tier, items []Item) (string,
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
+// RequestDigestContext is RequestDigestItems with the request context: the object also has
+// "context" when one is given. Without it the digest is RequestDigestItems'.
+func RequestDigestContext(p Principal, r Requested, t Tier, items []Item, c *RequestContext) (string, error) {
+	return requestDigest(p, r, t, items, c)
+}
+
 // Digest computes the request digest of a submit from its own fields.
 func (s SubmitRequest) Digest() (string, error) {
-	return RequestDigestItems(s.Principal, s.Requested, s.Tier, s.Items)
+	return requestDigest(s.Principal, s.Requested, s.Tier, s.Items, s.Context)
 }

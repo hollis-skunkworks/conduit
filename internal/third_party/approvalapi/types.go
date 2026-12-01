@@ -68,6 +68,9 @@ const (
 	KindMachine PrincipalKind = "machine"
 	KindApp     PrincipalKind = "app"
 	KindHuman   PrincipalKind = "human"
+	// KindPolicy is a decider only: a policy rule the owner graduated to live, deciding on his
+	// behalf (docs/policy.md). Its sub is "policy:<rule>@<version>". Never a request principal.
+	KindPolicy PrincipalKind = "policy"
 )
 
 // Request kinds.
@@ -130,6 +133,9 @@ type SubmitRequest struct {
 	// Items are the items of a review request (review.go): required for kind review and
 	// refused for every other kind.
 	Items []Item `json:"items,omitempty"`
+	// Context is the producer's request context (context.go, docs/policy.md): the run, the
+	// agent, the command segments and what they touch. When present it is in the digest.
+	Context *RequestContext `json:"context,omitempty"`
 }
 
 // SubmitResponse is the 201 (new) or 200 (same key, same digest) answer to a submit.
@@ -193,7 +199,27 @@ type DecisionClaims struct {
 	// Response is the owner's choice or answer, for choice and question requests, or
 	// the producer's secret reference for a secret_request.
 	Response *Response `json:"response,omitempty"`
+	// Policy explains a decision a live policy rule made (decider kind policy): which rule,
+	// which version of it and of the files, the owner's graduation that made it live, and why.
+	Policy *PolicyDecision `json:"policy,omitempty"`
 }
+
+// PolicyDecision is the signed explanation of a policy decision.
+type PolicyDecision struct {
+	Rule         string `json:"rule"`
+	Version      int    `json:"version"`
+	RuleDigest   string `json:"rule_digest"`
+	PolicyDigest string `json:"policy_digest"`
+	// Graduation is the approval id of the owner's policy-graduation decision.
+	Graduation string `json:"graduation"`
+	Reason     string `json:"reason"`
+}
+
+// KindPolicyGraduation is the request that makes one policy rule live: Gatecrasher submits it
+// itself when the owner asks, and only the owner decides it (tier critical). Its requested
+// grant is audience "gatecrasher", scope "policy.live", the graduation's lifetime as the TTL,
+// and constraints {rule, rule_version, rule_digest, max_tier, per_hour}.
+const KindPolicyGraduation = "policy-graduation"
 
 // Issuer is the iss of every decision.
 const Issuer = "gatecrasher"

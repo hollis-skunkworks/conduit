@@ -168,6 +168,9 @@ type Expect struct {
 	// Items are the items of a review request: the decision must carry an outcome for
 	// each of them, with the item's digest (response.items).
 	Items []Item
+	// Policy names the policy rules whose decisions the producer accepts (decider kind
+	// policy, docs/policy.md). Empty: only people and approver agents decide for it.
+	Policy []string
 }
 
 // Check ties verified claims to the request: request id, digest and tier must match;
@@ -183,7 +186,15 @@ func (c DecisionClaims) Check(e Expect) error {
 		return fmt.Errorf("%w: tier", ErrMismatch)
 	}
 	byProducer := e.SecretRequest && c.Outcome == OutcomeApproved && c.Decider.Kind == KindApp && c.Decider.Sub == c.Aud && c.Response != nil && c.Response.SecretRef != ""
-	if c.Tier == TierCritical && !byProducer && (c.Decider.Kind != KindHuman || e.Owner == "" || c.Decider.Sub != e.Owner) {
+	byPolicy := false
+	if c.Decider.Kind == KindPolicy {
+		p := c.Policy
+		if p == nil || !slices.Contains(e.Policy, p.Rule) || !strings.HasPrefix(c.Decider.Sub, "policy:"+p.Rule+"@") || p.Graduation == "" {
+			return fmt.Errorf("%w: a policy decision from a rule the producer does not accept", ErrMismatch)
+		}
+		byPolicy = true
+	}
+	if c.Tier == TierCritical && !byProducer && !byPolicy && (c.Decider.Kind != KindHuman || e.Owner == "" || c.Decider.Sub != e.Owner) {
 		return fmt.Errorf("%w: a critical decision needs the owner", ErrMismatch)
 	}
 	var got []ItemDecision

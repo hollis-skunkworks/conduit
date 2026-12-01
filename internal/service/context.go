@@ -49,6 +49,11 @@ type ctxSegment struct {
 	Flags     []string      `json:"flags"`
 	Paths     []ctxPath     `json:"paths"`
 	Resources []ctxResource `json:"resources"`
+	// PathsComplete is false when the segment may write or delete paths Conduit cannot
+	// list (a run-time path, a tool whose file operands it does not model, an unfollowed cd).
+	PathsComplete bool `json:"paths_complete"`
+	// MatchedRules are the Registry rule ids matched on the segment ([] for none).
+	MatchedRules []string `json:"matched_rules"`
 }
 
 // RequestContext is request-context/v1.
@@ -125,7 +130,7 @@ func isFile(p string) bool {
 
 // created returns the earliest earlier event in evs, of the same agent, that
 // created or wrote what match accepts.
-func created(evs []*store.GateEvent, before time.Time, agent string, match func(e *store.GateEvent, seg *cmdparse.Segment) bool) *CreatedBy {
+func created(evs []*store.GateEvent, before time.Time, agent string, match func(e *store.GateEvent, seg *cmdparse.Segment, touched []gateway.PathTouch) bool) *CreatedBy {
 	for _, e := range evs {
 		if !e.At.Before(before) || agentID(e) != agent || e.Action == string(gateway.Deny) || e.Action == string(gateway.Split) || e.Action == string(gateway.Approve) && e.RunID == "" {
 			continue
@@ -135,8 +140,9 @@ func created(evs []*store.GateEvent, before time.Time, agent string, match func(
 			continue
 		}
 		p := cmdparse.Parse(e.Command)
+		lp := gateway.LinePaths(p.Segments, e.Cwd)
 		for i := range p.Segments {
-			if match(e, &p.Segments[i]) {
+			if match(e, &p.Segments[i], lp[i].Touches) {
 				run := e.RunID
 				if run == "" {
 					run = "gate:" + e.ID
@@ -152,8 +158,8 @@ func pathCreatedBy(evs []*store.GateEvent, before time.Time, agent, path string)
 	if path == "" {
 		return nil
 	}
-	return created(evs, before, agent, func(e *store.GateEvent, seg *cmdparse.Segment) bool {
-		for _, t := range gateway.TouchedPaths(seg, e.Cwd) {
+	return created(evs, before, agent, func(_ *store.GateEvent, _ *cmdparse.Segment, touched []gateway.PathTouch) bool {
+		for _, t := range touched {
 			if (t.Op == gateway.OpCreate || t.Op == gateway.OpWrite) && t.Path != gateway.DynamicPath && (t.Path == path || under(path, t.Path)) {
 				return true
 			}
@@ -166,7 +172,7 @@ func refCreatedBy(evs []*store.GateEvent, before time.Time, agent, name, root st
 	if name == "" {
 		return nil
 	}
-	return created(evs, before, agent, func(e *store.GateEvent, seg *cmdparse.Segment) bool {
+	return created(evs, before, agent, func(e *store.GateEvent, seg *cmdparse.Segment, _ []gateway.PathTouch) bool {
 		for _, r := range gateway.TouchedRefs(seg) {
 			if r.Op == "create" && r.Name == name && (root == "" || e.Cwd == root || under(e.Cwd, root)) {
 				return true
@@ -206,27 +212,41 @@ func (s *Service) requestContext(run *store.Run) map[string]any {
 		}
 	}
 	var hist []*store.GateEvent
+	var writes []*store.HarnessWrite
 	if ev != nil && s.store != nil {
 		if ev.Seat != "" {
 			hist, _ = s.store.SeatEvents(ev.Seat, at.Add(-provenanceWindow))
+			writes, _ = s.store.SeatWrites(ev.Seat, at.Add(-provenanceWindow))
 		} else {
 			hist, _ = s.store.SessionEvents(ev.Harness, ev.Session, at.Add(-provenanceWindow))
+			writes, _ = s.store.SessionWrites(ev.Harness, ev.Session, at.Add(-provenanceWindow))
 		}
 	}
+	createdBy := func(path string) *CreatedBy {
+		if cb := pathCreatedBy(hist, at, rc.Agent.ID, path); cb != nil {
+			return cb
+		}
+		return writeCreatedBy(writes, at, rc.Agent.ID, path)
+	}
 	if rc.Workspace.Worktree != "" {
-		if cb := pathCreatedBy(hist, at, rc.Agent.ID, rc.Workspace.Worktree); cb != nil {
+		if cb := createdBy(rc.Workspace.Worktree); cb != nil {
 			rc.Workspace.WorktreeOwnerRun = cb.RunID
 		}
 	}
-	p, _ := s.GateCheck(run.Command)
+	p, d := s.GateCheck(run.Command)
+	lp := gateway.LinePaths(p.Segments, run.Cwd)
 	for i := range p.Segments {
 		seg := &p.Segments[i]
-		cs := ctxSegment{ToolID: seg.Tool, Effects: []string{string(seg.Effect)}, Flags: []string{}, Paths: []ctxPath{}, Resources: []ctxResource{}}
+		cs := ctxSegment{ToolID: seg.Tool, Effects: []string{string(seg.Effect)}, Flags: []string{}, Paths: []ctxPath{}, Resources: []ctxResource{},
+			PathsComplete: lp[i].Complete, MatchedRules: []string{}}
+		if i < len(d.Views) && d.Views[i].Rules != nil {
+			cs.MatchedRules = d.Views[i].Rules
+		}
 		for _, f := range seg.Flags {
 			name, _, _ := strings.Cut(f, "=")
 			cs.Flags = append(cs.Flags, name)
 		}
-		for _, t := range gateway.TouchedPaths(seg, run.Cwd) {
+		for _, t := range lp[i].Touches {
 			path := t.Path
 			if path == gateway.DynamicPath {
 				path = "" // only known at run time: never satisfies an ownership rule
@@ -236,7 +256,7 @@ func (s *Service) requestContext(run *store.Run) map[string]any {
 				}
 			}
 			cs.Paths = append(cs.Paths, ctxPath{Path: path, Op: pathOps[t.Op], Area: area(path, rc.Cwd, root, rc.Workspace.Worktree, rc.Agent.Seat),
-				CreatedBy: pathCreatedBy(hist, at, rc.Agent.ID, path)})
+				CreatedBy: createdBy(path)})
 		}
 		for _, r := range gateway.TouchedRefs(seg) {
 			name := r.Name
