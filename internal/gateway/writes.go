@@ -18,7 +18,9 @@ const (
 var writeTools = map[string][]string{
 	ClaudeCode:  {"Write", "Edit", "MultiEdit", "NotebookEdit"},
 	Codex:       {"apply_patch"}, // Codex also matches it as Write and Edit, but sends apply_patch
-	Antigravity: {"write_to_file", "replace_file_content", "multi_replace_file_content"},
+	// agy 1.x sends write_file and edit_file (args Path, verified live 2026-12-01) and delete_file; the older
+	// names are kept for builds that still use them.
+	Antigravity: {"write_file", "edit_file", "delete_file", "write_to_file", "replace_file_content", "multi_replace_file_content"},
 }
 
 // WriteTools returns the file-writing tool names of a harness.
@@ -94,11 +96,17 @@ func (c *Call) Writes() []FileWrite {
 			add(w.Path, w.Op)
 		}
 	case Antigravity:
-		p, _ := agyString(c.native["TargetFile"])
-		if p == "" {
-			p, _ = agyString(c.native["target_file"])
+		var p string
+		for _, k := range []string{"Path", "TargetFile", "target_file", "path"} {
+			if p, _ = agyString(c.native[k]); p != "" {
+				break
+			}
 		}
-		add(p, WriteChange)
+		op := WriteChange
+		if c.ToolName == "delete_file" {
+			op = WriteDelete
+		}
+		add(p, op)
 	}
 	return out
 }

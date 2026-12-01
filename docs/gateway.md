@@ -224,7 +224,7 @@ changes the call (Antigravity gets `{}`).
 |---|---|---|
 | Claude Code | `PostToolUse` / `Write\|Edit\|MultiEdit\|NotebookEdit` | the Write result says `type: create` |
 | Codex | `PostToolUse` / `^apply_patch$` | the patch says `*** Add File` (or `*** Move to`) |
-| Antigravity | `PostToolUse` / `write_to_file`, `replace_file_content`, `multi_replace_file_content` | never claimed (no create signal); recorded as a change |
+| Antigravity | `PostToolUse` / `write_file`, `edit_file`, `delete_file` (agy 1.x; older builds `write_to_file`, `replace_file_content`, `multi_replace_file_content`) | never claimed (no create signal); recorded as a change |
 
 A file another tool changed later keeps its creator; an edited file has none.
 
