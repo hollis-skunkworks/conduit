@@ -163,6 +163,12 @@ Conduit long-polls `/await`, then verifies the decision before moving the run:
 Only then does the run move to `approved` (`approval: gatecrasher:<id>`, `approved_by: <owner sub>`). The gateway policy is
 re-checked before it executes. Conduit's own `conduit approve` (password, terminal only) remains for non-gateway runs.
 
+## Monitoring (`conduit gate-report`)
+
+`conduit gate-report [-since 24h] [-json]` summarizes the gateway per seat over the window: harnesses and sessions, the verdict mix (allow, sandbox, approve, deny, split), each approval sent to the owner with its run state, approval-budget hits, policy denies, calls whose outcome failed, sandbox refusals and fail-closed hook answers. It reads the gate events in Conduit's own database; commands appear redacted.
+
+A fail-closed answer (the hook blocked a call because it could not decide: bad input, a database or Registry error) is also appended to `hook-failures.jsonl` in the data directory, keeping the time, harness, seat and reason, never the command. Failures that happen before Conduit starts (the binary missing, a harness timeout killing the hook) are only visible in the harness's own log.
+
 ## Install
 
 ### Configuration (`SUBSTRATE_CONFIG`)

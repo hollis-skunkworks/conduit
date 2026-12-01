@@ -64,6 +64,7 @@ CLI gateway (harness hooks; docs/gateway.md):
   conduit run -gateway [-wait 9m] -c "cmd"
                               run through the gateway: ground runs, elevated runs sandboxed, critical waits for the owner
   conduit gate [-json] "cmd"    gateway dry run: tier, action, sandbox, Registry view (exit 0, 4 approve, 3 deny)
+  conduit gate-report [-since 24h] [-json]  gateway traffic per seat: verdicts, approvals, budget hits, fail-closed
   conduit await [-wait 9m] <run>
                               keep waiting for the owner's Gatecrasher decision on a pending gateway run, then run it
   conduit registry refresh|status|observe [-dry-run]
@@ -129,6 +130,8 @@ func (c *cmd) dispatch(args []string) int {
 		fmt.Fprintln(stdout, c.paths())
 	case "hook":
 		code = c.hook(args[1:])
+	case "gate-report":
+		code = c.gateReport(args[1:])
 	case "gate":
 		code = c.gate(args[1:])
 	case "await":

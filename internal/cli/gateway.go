@@ -33,6 +33,7 @@ func (c *cmd) hook(args []string) int {
 	}
 	block := func(reason string) int {
 		msg, code := gateway.FailClosed(reason)
+		noteHookFailure(args[0], reason)
 		fmt.Fprintln(c.err, msg)
 		return code
 	}

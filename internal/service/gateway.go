@@ -223,6 +223,7 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 	if dec.Action == gateway.Approve {
 		if n, err := s.recentApprovals(c, cmd); err == nil && n >= g.maxApprovals() {
 			dec.Action = gateway.Deny
+			dec.Reasons = append(append([]string(nil), dec.Reasons...), BudgetReason)
 			budgetWhy = fmt.Sprintf("conduit: this session already asked for %d approvals in the last %s, the limit. The command was not run and not sent. Wait for those decisions, combine the risky steps, or ask the owner directly.", n, approvalWindow)
 			res.Decision = dec
 		}
