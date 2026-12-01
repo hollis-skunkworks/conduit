@@ -174,8 +174,8 @@ func TestCodexNeverGetsABareAllow(t *testing.T) {
 	if err != nil || strings.Contains(string(out), "permissionDecision") || !strings.Contains(string(out), "approved") {
 		t.Fatalf("%s %v", out, err)
 	}
-	if out, _ := c.Encode(Reply{Decision: hooks.DecisionAllow}); out != nil {
-		t.Fatalf("%s", out)
+	if bare, _ := c.Encode(Reply{Decision: hooks.DecisionAllow}); bare != nil {
+		t.Fatalf("%s", bare)
 	}
 	out, _ = c.Encode(Reply{Decision: hooks.DecisionAllow, Rewrite: "x"})
 	if !strings.Contains(string(out), `"allow"`) {
