@@ -93,14 +93,19 @@ func Register(app *module.App, svc *service.Service, table *libauth.ScopeTable, 
 	flag := func(d string) map[string]any { return map[string]any{"type": "boolean", "description": d} }
 
 	reg("exec_check", "Dry-run a shell command through conduit's policy without running it: how it parses (segments, wrappers, effect classes) and the verdict (allow, ask, deny) with reasons. Use before exec_run to learn whether a command will need a person's approval.",
-		gomcp.ObjectSchema(map[string]any{"command": str("Shell command text.")}, "command"),
+		gomcp.ObjectSchema(map[string]any{"command": str("Shell command text."), "gateway": flag("Decide as the CLI gateway does: tier (ground, elevated, critical), action (allow, sandbox, approve, deny), sandbox profile and the Registry view.")}, "command"),
 		gomcp.Reads("evaluates policy only; nothing is run or stored").Idempotent(),
 		func(_ context.Context, _ libauth.Principal, args map[string]any) (any, error) {
 			var a struct {
 				Command string `json:"command"`
+				Gateway bool   `json:"gateway"`
 			}
 			if err := decode(args, &a); err != nil {
 				return nil, err
+			}
+			if a.Gateway {
+				p, d := svc.GateCheck(a.Command)
+				return map[string]any{"parsed": p, "gateway": d}, nil
 			}
 			p, d := svc.Check(a.Command)
 			return map[string]any{"parsed": p, "decision": d}, nil
@@ -110,7 +115,8 @@ func Register(app *module.App, svc *service.Service, table *libauth.ScopeTable, 
 			"params": map[string]any{"type": "object", "description": "Runbook parameters, name to string value.", "additionalProperties": map[string]any{"type": "string"}},
 			"dir":    str("Working directory."), "session": str("Optional session label."), "sandbox": str("Optional confinement: ro, workspace, workspace-net, protect. Policy may require more."),
 			"timeout_sec": num("Kill the command after this many seconds."), "wait_sec": num("How long to wait for completion (default 30, max 300; 0 returns at once)."),
-			"max_bytes": num("Max bytes of each output stream returned (default 16384). The full output stays recallable.")}),
+			"max_bytes": num("Max bytes of each output stream returned (default 16384). The full output stays recallable."),
+			"gateway":   flag("Submit through the CLI gateway: ground runs, elevated runs in its tier's sandbox, critical waits for the owner's approval in Gatecrasher (use exec_wait with until_approved).")}),
 		gomcp.Writes().OpenWorld(),
 		func(ctx context.Context, _ libauth.Principal, args map[string]any) (any, error) {
 			var a service.ExecRequest

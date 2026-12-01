@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/hollis-labs/libs/core/panics"
@@ -60,6 +61,10 @@ type RunRequest struct {
 	DefaultTimeout time.Duration
 	Stdout         io.Writer
 	Stderr         io.Writer
+	// Gateway submits through the CLI gateway: the gateway policy and tier decide,
+	// an elevated run is approved only confined in at least its tier's sandbox, and
+	// a critical one waits for the owner (AwaitApproval).
+	Gateway bool
 }
 
 // execParams are the execution settings stored with a run, so an approved run
@@ -74,6 +79,8 @@ type execParams struct {
 type ExecOpts struct {
 	Stdout io.Writer
 	Stderr io.Writer
+	// Notify receives progress lines meant for the caller (an approval being waited on).
+	Notify func(string)
 }
 
 type ctxKey int
@@ -134,7 +141,18 @@ func (s *Service) submit(ctx context.Context, rq RunRequest, rb *runbook.Runbook
 		dir, _ = os.Getwd()
 	}
 
-	parsed, dec := s.Check(rq.Command)
+	var parsed *cmdparse.Parsed
+	var dec policy.Decision
+	mode := "enforce"
+	if rq.Gateway {
+		if rb != nil {
+			return nil, fmt.Errorf("%w: a runbook is not submitted through the gateway", ErrBadRequest)
+		}
+		parsed, dec, rq.Sandbox = s.gatewayDecision(rq.Command, rq.Sandbox)
+		dec.Sandbox, mode = rq.Sandbox, PolicyModeGateway
+	} else {
+		parsed, dec = s.Check(rq.Command)
+	}
 	if rb != nil && dec.Verdict != policy.Deny {
 		// A reviewed runbook is the unit of trust: its verdict replaces the
 		// generic one, but a policy deny always stands.
@@ -166,7 +184,6 @@ func (s *Service) submit(ctx context.Context, rq RunRequest, rb *runbook.Runbook
 	pj, _ := json.Marshal(parsed)
 	rj, _ := json.Marshal(dec.Reasons)
 	ep, _ := json.Marshal(execParams{Timeout: rq.Timeout, PassEnv: rq.PassEnv, Retries: rq.Retries})
-	mode := "enforce"
 	run := &store.Run{
 		ID: newID(), Session: rq.Session, Parent: rq.Parent, Principal: principal, Host: s.host, Cwd: dir,
 		Command: rq.Command, Parsed: string(pj), Effect: string(dec.Effect),
@@ -183,6 +200,9 @@ func (s *Service) submit(ctx context.Context, rq RunRequest, rb *runbook.Runbook
 	}
 	if err := s.store.InsertRun(run); err != nil {
 		return nil, err
+	}
+	if id, ok := strings.CutPrefix(rq.Parent, "gate:"); ok && id != "" {
+		_ = s.store.LinkGateEvent(id, run.ID) // best effort: the run carries the parent either way
 	}
 	full, err := s.store.GetRun(run.ID)
 	if err != nil {
@@ -236,7 +256,7 @@ func (s *Service) Approve(ctx context.Context, idFrag string) (*store.Run, error
 		full, _ := s.store.GetRun(run.ID)
 		return full, ErrExpired
 	}
-	if _, dec := s.Check(run.Command); dec.Verdict == policy.Deny {
+	if s.recheck(run) == policy.Deny {
 		s.settle(run.ID, store.StatePending, store.StateDenied)
 		full, _ := s.store.GetRun(run.ID)
 		return full, ErrDenied
@@ -396,7 +416,7 @@ func (s *Service) execute(ctx context.Context, runID string, opts ExecOpts) (*st
 			full, _ := s.store.GetRun(runID)
 			return full, ErrExpired
 		}
-		if _, dec := s.Check(run.Command); dec.Verdict == policy.Deny {
+		if s.recheck(run) == policy.Deny {
 			s.settle(runID, store.StateApproved, store.StateDenied)
 			full, _ := s.store.GetRun(runID)
 			return full, ErrDenied
@@ -509,6 +529,10 @@ func (s *Service) recordAttempt(ctx context.Context, runID string, n, retryOf in
 		RunID: runID, N: n, RetryOf: retryOf, Started: res.Started, Ended: res.Ended,
 		ExitCode: res.ExitCode, Signal: res.Signal, Class: cmdrun.Classify(res), StartErr: res.StartErr,
 		StdoutBytes: res.StdoutBytes, StderrBytes: res.StderrBytes, Truncated: res.Truncated, Redactions: nOut + nErr,
+	}
+	if len(res.Violations) > 0 {
+		vj, _ := json.Marshal(res.Violations)
+		a.Violations = string(vj)
 	}
 	sj, _ := json.Marshal(res.ScrubbedEnv)
 	a.Scrubbed = string(sj)

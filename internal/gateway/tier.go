@@ -1,0 +1,246 @@
+// Package gateway turns Conduit's parse, policy and Registry view of a command
+// into a tier and an action, and speaks each coding harness's hook protocol.
+//
+//	ground    allow and record
+//	elevated  run through `conduit run` in a sandbox, recorded
+//	critical  hold for the owner's approval (Gatecrasher), or deny
+//	deny      the policy's hard floor or a deny rule: never runs
+//
+// It decides only; the service records and executes.
+package gateway
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/hollis-labs/tools/conduit/internal/cmdparse"
+	"github.com/hollis-labs/tools/conduit/internal/cmdrun"
+	"github.com/hollis-labs/tools/conduit/internal/policy"
+	"github.com/hollis-labs/tools/conduit/internal/registry"
+)
+
+// Tier is the Registry approval tier vocabulary.
+type Tier string
+
+// Tiers.
+const (
+	Ground   Tier = "ground"
+	Elevated Tier = "elevated"
+	Critical Tier = "critical"
+)
+
+var tierRank = map[Tier]int{"": 0, Ground: 1, Elevated: 2, Critical: 3}
+
+func maxTier(a, b Tier) Tier {
+	if tierRank[b] > tierRank[a] {
+		return b
+	}
+	return a
+}
+
+// Action is what happens to the call.
+type Action string
+
+// Actions.
+const (
+	Allow   Action = "allow"   // run as the agent wrote it, recorded
+	Sandbox Action = "sandbox" // run through conduit run in the named sandbox profile
+	Approve Action = "approve" // held for the owner's approval
+	Deny    Action = "deny"    // never runs
+)
+
+// Decision is the gateway's answer for one command.
+type Decision struct {
+	Action  Action                 `json:"action"`
+	Tier    Tier                   `json:"tier"`
+	Sandbox string                 `json:"sandbox,omitempty"` // the profile a sandbox or approve action runs under
+	Effect  cmdparse.Effect        `json:"effect"`
+	Verdict policy.Verdict         `json:"verdict"` // the policy's own verdict
+	Reasons []string               `json:"reasons"`
+	Tools   []string               `json:"tools,omitempty"`
+	Views   []registry.SegmentView `json:"registry,omitempty"`
+	// Unknown lists tools the Registry has no record of: a draft is wanted.
+	Unknown []string `json:"unknown,omitempty"`
+}
+
+// baselineRules are the policy's generic rule ids; a reason with any other rule
+// id came from the operator's policy file.
+var baselineRules = map[string]bool{
+	"": true, "baseline-read": true, "opaque": true, "unknown-binary": true, "dynamic-arg": true, "sudo": true,
+	"env-sensitive": true, "embedded-substitution": true, "path-command": true, "flag-exec": true, "parse-error": true,
+}
+
+// Decide routes a parsed command. views is the Registry overlay (same order as
+// the segments; nil when there is no Registry view).
+func Decide(p *cmdparse.Parsed, d policy.Decision, views []registry.SegmentView) Decision {
+	out := Decision{Effect: p.Effect, Verdict: d.Verdict, Views: views}
+	for _, r := range d.Reasons {
+		if r.Why != "" {
+			out.Reasons = append(out.Reasons, string(r.Verdict)+" "+orDash(r.Rule)+": "+r.Why)
+		}
+	}
+	for i, v := range views {
+		if v.Tool != "" && !slices.Contains(out.Tools, v.Tool) {
+			out.Tools = append(out.Tools, v.Tool)
+		}
+		if v.State == registry.StateUnknown && !slices.Contains(out.Unknown, v.Tool) {
+			out.Unknown = append(out.Unknown, v.Tool)
+		}
+		_ = i
+	}
+	if views == nil {
+		for i := range p.Segments {
+			if t := p.Segments[i].Tool; t != "" && !slices.Contains(out.Tools, t) {
+				out.Tools = append(out.Tools, t)
+			}
+		}
+	}
+	if d.Verdict == policy.Deny {
+		out.Action, out.Tier = Deny, Critical
+		return out
+	}
+	if p.Err != "" || len(p.Segments) == 0 && p.Opaque {
+		// Nothing to attest: confine it like an unknown program.
+		out.Action, out.Tier, out.Sandbox = Sandbox, Elevated, cmdrun.SandboxWorkspace
+		out.Reasons = append(out.Reasons, "elevated: the command did not parse; it runs confined")
+		return out
+	}
+
+	operatorAsk := map[string]bool{}
+	operatorAllow := map[string]bool{}
+	for _, r := range d.Reasons {
+		if baselineRules[r.Rule] || strings.HasPrefix(r.Rule, "effect-") || strings.HasPrefix(r.Rule, "deny-") {
+			continue
+		}
+		switch r.Verdict {
+		case policy.Ask:
+			operatorAsk[r.Segment] = true
+		case policy.Allow:
+			operatorAllow[r.Segment] = true
+		}
+	}
+
+	tier := Ground
+	needWrite, needNet := false, false
+	for i := range p.Segments {
+		s := &p.Segments[i]
+		var v registry.SegmentView
+		if i < len(views) {
+			v = views[i]
+		}
+		t, why := segmentTier(s, v)
+		switch {
+		case operatorAsk[s.Raw]:
+			t, why = Critical, "the policy asks for approval"
+		case operatorAllow[s.Raw] && t != Critical:
+			t, why = Ground, "allowed by the policy"
+		}
+		if why != "" && t != Ground {
+			out.Reasons = append(out.Reasons, string(t)+": "+oneLine(s.Raw)+": "+why)
+		}
+		tier = maxTier(tier, t)
+		if base, ok := cmdparse.TableEffect(s.Bin, s.Sub); ok && base == cmdparse.EffectNetwork {
+			needNet = true // git push --force is destructive, and still a network call
+		}
+		switch s.Effect {
+		case cmdparse.EffectNetwork:
+			needNet, needWrite = true, true
+		case cmdparse.EffectWrite, cmdparse.EffectExec, cmdparse.EffectUnknown, cmdparse.EffectDestructive:
+			needWrite = true
+		}
+		if s.Opaque || len(s.Redirects) > 0 {
+			needWrite = needWrite || s.Opaque || writesRedirect(s)
+		}
+	}
+	profile := cmdrun.SandboxRO
+	switch {
+	case needNet:
+		profile = cmdrun.SandboxWorkspaceNet
+	case needWrite:
+		profile = cmdrun.SandboxWorkspace
+	}
+	if d.Sandbox != "" && d.Sandbox != cmdrun.SandboxNone {
+		profile = cmdrun.Stricter(profile, d.Sandbox)
+	}
+	out.Tier = tier
+	switch tier {
+	case Ground:
+		out.Action = Allow
+		if d.Sandbox != "" && d.Sandbox != cmdrun.SandboxNone {
+			// an operator rule obliges a sandbox even for this read
+			out.Action, out.Sandbox = Sandbox, profile
+		}
+	case Elevated:
+		out.Action, out.Sandbox = Sandbox, profile
+	case Critical:
+		out.Action, out.Sandbox = Approve, profile
+	}
+	return out
+}
+
+// segmentTier rates one segment.
+func segmentTier(s *cmdparse.Segment, v registry.SegmentView) (Tier, string) {
+	t, why := Ground, ""
+	switch s.Effect {
+	case cmdparse.EffectNone, cmdparse.EffectRead:
+	case cmdparse.EffectDestructive:
+		t, why = Critical, "destructive effect"
+	case cmdparse.EffectUnknown:
+		t, why = Elevated, "not in the effect tables or the Registry"
+	default:
+		t, why = Elevated, string(s.Effect)+" effect"
+	}
+	if s.Opaque {
+		t, why = maxTier(t, Elevated), "cannot be attested ("+strings.Join(s.Risks, ", ")+")"
+	}
+	for _, risk := range []string{"env-sensitive", "embedded-substitution", "path-command", "flag-exec", "dynamic-arg"} {
+		if s.Has(risk) && t == Ground {
+			t, why = Elevated, "risk: "+risk
+		}
+	}
+	if s.Has("sudo") {
+		t, why = Critical, "elevated privileges (sudo)"
+	}
+	switch v.Tier {
+	case "critical":
+		if v.ExecOnly {
+			// Critical only because it runs code: the mandatory sandbox bounds that.
+			if t == Ground {
+				t, why = Elevated, "Registry: executes code"
+			}
+		} else {
+			t, why = Critical, "Registry: critical"
+		}
+	case "elevated":
+		if t == Ground {
+			t, why = Elevated, "Registry: elevated"
+		}
+	}
+	return t, why
+}
+
+func writesRedirect(s *cmdparse.Segment) bool {
+	for _, r := range s.Redirects {
+		if strings.HasPrefix(r.Op, ">") || r.Op == "&>" || r.Op == "&>>" || r.Op == "<>" {
+			if r.Target != "/dev/null" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func oneLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 120 {
+		s = s[:117] + "..."
+	}
+	return s
+}

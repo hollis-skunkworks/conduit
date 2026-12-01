@@ -1,0 +1,244 @@
+package gateway
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	hooks "github.com/hollis-labs/libs/harness/core/interception/hooks"
+)
+
+// Harness names, as the Registry spells them (contracts.CanonicalHarness).
+const (
+	ClaudeCode  = "claude-code"
+	Codex       = "codex"
+	GeminiCLI   = "gemini-cli"
+	Antigravity = "antigravity"
+)
+
+// Harnesses lists the supported adapters with their accepted aliases.
+var harnessAliases = map[string]string{
+	"claude": ClaudeCode, "claude-code": ClaudeCode,
+	"codex":  Codex,
+	"gemini": GeminiCLI, "gemini-cli": GeminiCLI,
+	"antigravity": Antigravity, "agy": Antigravity,
+}
+
+// CanonicalHarness resolves an alias; "" for an unsupported harness.
+func CanonicalHarness(name string) string { return harnessAliases[strings.ToLower(name)] }
+
+// shellTools are each harness's native shell tools (the hook matcher's names).
+var shellTools = map[string][]string{
+	ClaudeCode:  {"Bash"},
+	Codex:       {"Bash", "exec_command", "shell", "local_shell"},
+	GeminiCLI:   {"run_shell_command"},
+	Antigravity: {"run_command"},
+}
+
+// ShellTools returns the shell tool names of a harness.
+func ShellTools(harness string) []string { return shellTools[harness] }
+
+// Call is a harness's pre-tool event, normalised onto the libs hooks contract
+// (hooks.PreToolUseInput) plus what the gateway needs from the native payload.
+type Call struct {
+	hooks.PreToolUseInput
+	Harness string
+	Agent   string // subagent id, when the harness says
+	Command string // the shell command, "" when the tool is not a shell tool
+	Dir     string // the directory the command runs in, if the tool names one
+	// native keeps the raw tool input so a rewrite can return every field.
+	native map[string]any
+	// encoded is true when Antigravity sent argument values JSON-encoded.
+	encoded bool
+}
+
+// IsShell reports whether the call is one of the harness's shell tools with a command.
+func (c *Call) IsShell() bool {
+	return slices.Contains(shellTools[c.Harness], c.ToolName) && strings.TrimSpace(c.Command) != ""
+}
+
+// ParseCall decodes a harness's PreToolUse (BeforeTool) payload.
+func ParseCall(harness string, raw []byte) (*Call, error) {
+	h := CanonicalHarness(harness)
+	if h == "" {
+		return nil, fmt.Errorf("unsupported harness %q (claude, codex, gemini, antigravity)", harness)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return nil, fmt.Errorf("hook input is not a JSON object: %w", err)
+	}
+	c := &Call{Harness: h}
+	c.Event = hooks.EventPreToolUse
+	str := func(k string) string { s, _ := m[k].(string); return s }
+	switch h {
+	case Antigravity:
+		c.SessionID, c.Cwd, c.TranscriptPath = str("conversationId"), str("cwd"), str("transcriptPath")
+		tc, _ := m["toolCall"].(map[string]any)
+		if tc == nil {
+			return nil, errors.New("antigravity hook input has no toolCall")
+		}
+		c.ToolName, _ = tc["name"].(string)
+		c.ToolUseID, _ = tc["id"].(string)
+		args, _ := tc["args"].(map[string]any)
+		c.native = args
+		c.Command, c.encoded = agyString(args["CommandLine"])
+		c.Dir, _ = agyString(args["Cwd"])
+	default:
+		c.SessionID, c.Cwd, c.TranscriptPath, c.PermissionMode = str("session_id"), str("cwd"), str("transcript_path"), str("permission_mode")
+		c.ToolName, c.ToolUseID, c.Agent = str("tool_name"), str("tool_use_id"), str("agent_id")
+		in, _ := m["tool_input"].(map[string]any)
+		c.native = in
+		switch v := in["command"].(type) {
+		case string:
+			c.Command = v
+		case []any: // a Codex argv
+			var words []string
+			for _, w := range v {
+				s, _ := w.(string)
+				words = append(words, s)
+			}
+			c.Command = shellJoin(words)
+		}
+		if d, ok := in["dir_path"].(string); ok && d != "" { // gemini-cli
+			c.Dir = d
+		}
+		if d, ok := in["workdir"].(string); ok && d != "" { // codex exec_command
+			c.Dir = d
+		}
+	}
+	c.ToolInput = c.native
+	if c.Dir == "" {
+		c.Dir = c.Cwd
+	}
+	return c, nil
+}
+
+// agyString reads an Antigravity argument value. Values may arrive as plain
+// strings or as JSON-encoded strings ("\"npm test\""); encoded reports the latter
+// so a rewrite answers in the same form.
+func agyString(v any) (string, bool) {
+	s, _ := v.(string)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		var inner string
+		if json.Unmarshal([]byte(s), &inner) == nil {
+			return inner, true
+		}
+	}
+	return s, false
+}
+
+// Reply is what the gateway tells the harness.
+type Reply struct {
+	Decision hooks.Decision // "" = no opinion (the harness's own permissions apply)
+	Reason   string
+	Rewrite  string // a replacement shell command, with Decision allow
+	// Context is advice for the agent that does not change the decision (Claude
+	// Code and Codex additionalContext; folded into the reason elsewhere).
+	Context string
+}
+
+// Encode renders a reply in the harness's native output. The exit code is
+// always 0: a deny is expressed in JSON, which every supported harness reads.
+func (c *Call) Encode(r Reply) ([]byte, error) {
+	switch c.Harness {
+	case ClaudeCode, Codex:
+		if r.Decision == "" && r.Context == "" {
+			return nil, nil
+		}
+		if r.Decision == "" {
+			return json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PreToolUse", "additionalContext": r.Context}})
+		}
+		dec := string(r.Decision)
+		if c.Harness == Codex && r.Decision == hooks.DecisionAsk {
+			return nil, errors.New("codex has no ask decision")
+		}
+		o := map[string]any{"hookEventName": "PreToolUse", "permissionDecision": dec}
+		if r.Context != "" {
+			o["additionalContext"] = r.Context
+		}
+		if r.Reason != "" {
+			o["permissionDecisionReason"] = r.Reason
+		}
+		if r.Rewrite != "" {
+			if r.Decision != hooks.DecisionAllow {
+				return nil, errors.New("a rewrite is only sent with allow")
+			}
+			in := clone(c.native)
+			in["command"] = r.Rewrite
+			if c.Harness == Codex {
+				delete(in, "workdir") // conduit run carries the directory itself
+			}
+			o["updatedInput"] = in
+		}
+		return json.Marshal(map[string]any{"hookSpecificOutput": o})
+	case GeminiCLI:
+		r.Reason = joinNote(r.Reason, r.Context)
+		if r.Decision == "" {
+			return []byte("{}"), nil
+		}
+		if r.Decision == hooks.DecisionAsk {
+			return nil, errors.New("gemini-cli hooks have no ask decision")
+		}
+		o := map[string]any{"decision": string(r.Decision)}
+		if r.Reason != "" {
+			o["reason"] = r.Reason
+		}
+		if r.Rewrite != "" {
+			in := clone(c.native)
+			in["command"] = r.Rewrite
+			delete(in, "dir_path")
+			o["hookSpecificOutput"] = map[string]any{"tool_input": in}
+		}
+		return json.Marshal(o)
+	case Antigravity:
+		r.Reason = joinNote(r.Reason, r.Context)
+		d := string(r.Decision)
+		if d == "" {
+			d = string(hooks.DecisionAllow)
+		}
+		o := map[string]any{"decision": d}
+		if r.Reason != "" {
+			o["reason"] = r.Reason
+		}
+		if r.Rewrite != "" {
+			v := r.Rewrite
+			if c.encoded {
+				b, _ := json.Marshal(r.Rewrite)
+				v = string(b)
+			}
+			o["overwrite"] = map[string]any{"CommandLine": v}
+		}
+		return json.Marshal(o)
+	}
+	return nil, fmt.Errorf("unsupported harness %q", c.Harness)
+}
+
+// FailClosed renders a deny for when the gateway itself failed: every harness
+// blocks on exit code 2 with the reason on stderr, which covers a reply that
+// could not be built at all.
+func FailClosed(reason string) (stderr string, code int) {
+	return "conduit gateway: " + reason + " (the command was not run)", 2
+}
+
+func joinNote(reason, note string) string {
+	switch {
+	case note == "":
+		return reason
+	case reason == "":
+		return note
+	}
+	return reason + "\n" + note
+}
+
+func clone(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m)+1)
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}

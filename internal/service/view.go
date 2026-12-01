@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hollis-labs/libs/core/panics"
 	"github.com/hollis-labs/tools/conduit/internal/policy"
 	"github.com/hollis-labs/tools/conduit/internal/store"
 )
@@ -193,6 +194,8 @@ type ExecRequest struct {
 	TimeoutSec int               `json:"timeout_sec"`
 	WaitSec    *int              `json:"wait_sec"` // nil = default 30; 0 returns at once
 	MaxBytes   int               `json:"max_bytes"`
+	// Gateway decides through the CLI gateway (tier, sandbox by tier, Gatecrasher for critical).
+	Gateway bool `json:"gateway"`
 }
 
 // DefaultRemoteTimeout applies to commands submitted through a transport that
@@ -242,7 +245,7 @@ func (s *Service) ExecAndWait(ctx context.Context, a ExecRequest) (*RunView, err
 	if a.TimeoutSec < 0 || timeout > MaxTimeout {
 		return nil, fmt.Errorf("%w: timeout_sec must be between 0 and %d", ErrBadRequest, int(MaxTimeout.Seconds()))
 	}
-	rq := RunRequest{Dir: a.Dir, Session: a.Session, Sandbox: a.Sandbox, Timeout: timeout, DefaultTimeout: DefaultRemoteTimeout}
+	rq := RunRequest{Dir: a.Dir, Session: a.Session, Sandbox: a.Sandbox, Timeout: timeout, DefaultTimeout: DefaultRemoteTimeout, Gateway: a.Gateway}
 	var run *store.Run
 	var err error
 	if a.Runbook != "" {
@@ -253,6 +256,12 @@ func (s *Service) ExecAndWait(ctx context.Context, a ExecRequest) (*RunView, err
 	}
 	if err != nil && !errors.Is(err, ErrDenied) {
 		return nil, err
+	}
+	if run.State == store.StatePending && rq.Gateway && s.gateway().Gate.Configured() {
+		// A critical gateway run: ask the owner through Gatecrasher in the background; an
+		// approval executes it, and exec_wait with until_approved follows it.
+		id := run.ID
+		panics.Go("gatecrasher await "+id, func() { _, _ = s.AwaitApproval(s.base, id, s.approvalTTL, ExecOpts{}) }, nil)
 	}
 	if run.State == store.StateApproved {
 		// The background starter may claim the run first; that is not an error.

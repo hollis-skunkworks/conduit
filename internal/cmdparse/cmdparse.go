@@ -81,7 +81,12 @@ type Segment struct {
 	Redirects []Redirect `json:"redirects,omitempty"` // set aside
 	Effect    Effect     `json:"effect"`
 	Risks     []string   `json:"risks,omitempty"` // sudo, interactive, heredoc, dynamic-arg, ...
-	Opaque    bool       `json:"opaque,omitempty"`
+	// Tool is the segment's Registry identity (tool:cli/<signature>), "" when it has none.
+	Tool string `json:"tool,omitempty"`
+	// EffectSource says where Effect came from: "" (the built-in tables), registry (a
+	// reviewed Registry classification) or registry-proposed (a proposal that raised it).
+	EffectSource string `json:"effect_source,omitempty"`
+	Opaque       bool   `json:"opaque,omitempty"`
 }
 
 // Has reports whether the segment carries the risk flag.
@@ -136,6 +141,7 @@ func Parse(src string) *Parsed {
 	}
 	p.Segments = segs
 	for i := range segs {
+		segs[i].Tool = ToolID(&segs[i])
 		p.Effect = MaxEffect(p.Effect, segs[i].Effect)
 		if segs[i].Opaque {
 			p.Opaque = true

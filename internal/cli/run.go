@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"strings"
@@ -22,6 +23,10 @@ func (c *cmd) run(args []string) int {
 		quiet   = fs.Bool("q", false, "do not echo the command's output live")
 		dashC   = fs.String("c", "", "command string")
 		sbx     = fs.String("sandbox", "", "confine the command: ro, workspace, workspace-net, protect (policy may require more)")
+		gw      = fs.Bool("gateway", false, "decide through the CLI gateway: tier routing, sandbox by tier, owner approval through Gatecrasher")
+		via     = fs.String("via", "", "the harness that sent the command (recorded)")
+		shape   = fs.Int("shape", 0, "print at most N lines of each stream (head and tail) after the run instead of streaming it; the full output stays recallable")
+		wait    = fs.Duration("wait", 0, "with -gateway: how long a critical command waits for the owner's approval")
 		pass    multiFlag
 	)
 	fs.Var(&pass, "env", "variable name exempt from credential scrubbing (repeatable)")
@@ -35,18 +40,62 @@ func (c *cmd) run(args []string) int {
 
 	rq := service.RunRequest{
 		Command: command, Dir: *dir, Session: *session, Parent: *parent, Timeout: *timeout,
-		PassEnv: pass, Retries: *retries, Sandbox: *sbx,
+		PassEnv: pass, Retries: *retries, Sandbox: *sbx, Gateway: *gw,
 	}
-	if !*quiet {
+	_ = via // recorded on the gate event the run's parent names
+	if !*quiet && *shape <= 0 {
 		rq.Stdout, rq.Stderr = c.out, c.err
 	}
 
 	run, err := c.svc.Run(c.ctx, rq)
+
+	if *gw && errors.Is(err, service.ErrNotAsked) && run != nil && *wait > 0 {
+		// A critical gateway run: ask the owner through Gatecrasher and wait.
+		run, err = c.svc.AwaitApproval(c.ctx, run.ID, *wait, service.ExecOpts{Stdout: rq.Stdout, Stderr: rq.Stderr,
+			Notify: func(s string) { fmt.Fprintln(c.err, s) }})
+	}
+	if *shape > 0 && !*quiet && run != nil {
+		c.printShaped(run, *shape)
+	}
+	return c.finishRun(run, err)
+}
+
+// printShaped prints each stream's head and tail, with a pointer to the full
+// (redacted, stored) output. The output shaping half of the assist layer
+// (CW-20261201-0030); per-command filters would slot in here.
+func (c *cmd) printShaped(run *store.Run, n int) {
+	for _, stream := range []string{"stdout", "stderr"} {
+		b, err := c.svc.Recall(c.ctx, run.ID, stream, 0)
+		if err != nil || len(b) == 0 {
+			continue
+		}
+		w := c.out
+		if stream == "stderr" {
+			w = c.err
+		}
+		lines := strings.SplitAfter(string(b), "\n")
+		if len(lines) <= n {
+			fmt.Fprint(w, string(b))
+			continue
+		}
+		head, tail := n/2, n-n/2
+		fmt.Fprint(w, strings.Join(lines[:head], ""))
+		fmt.Fprintf(w, "\n[... %d lines omitted; full %s: conduit recall %s%s ...]\n", len(lines)-n, stream, map[bool]string{true: "-stderr ", false: ""}[stream == "stderr"], shortID(run.ID))
+		fmt.Fprint(w, strings.Join(lines[len(lines)-tail:], ""))
+	}
+}
+
+// finishRun prints the footer and maps the run to an exit code: the command's
+// own code, or conduit's for a run that did not execute.
+func (c *cmd) finishRun(run *store.Run, err error) int {
 	if run == nil {
 		return c.fail("%v", err)
 	}
 	c.footer(run, err)
 	if err != nil {
+		if errors.Is(err, service.ErrStillPending) || errors.Is(err, service.ErrNoGatecrasher) {
+			fmt.Fprintf(c.err, "conduit: %v\n", err)
+		}
 		return exitFor(err)
 	}
 	if n := len(run.Attempts); n > 0 {

@@ -10,7 +10,7 @@ policy decision, a recorded outcome and output you can recall later.
 
 ## Install
 
-Requires Go 1.26.11 or later on Linux. Build the current source:
+Requires Go 1.26.11 or later, on Linux or macOS. Build the current source:
 
 ```sh
 git clone https://github.com/hollis-skunkworks/conduit.git
@@ -61,6 +61,23 @@ conduit serve                                                              # API
 Moving from the pre-Substrate build: `conduit migrate-legacy --from OLD.db` copies the history and proves the copy
 ([docs/cutover-plan.md](docs/cutover-plan.md)).
 
+## The CLI gateway (harness hooks)
+
+Claude Code, Codex, Gemini CLI and Antigravity send every shell call through `conduit hook <harness>`:
+
+- ground commands run as written;
+- elevated ones run sandboxed through `conduit run --gateway`;
+- critical ones wait for the owner's approval in Gatecrasher;
+- denied ones never run.
+
+Effects come from reviewed Registry classifications, with the built-in tables as the fallback, and aggregates go back to
+the Registry. See [docs/gateway.md](docs/gateway.md): tiers, install, sandboxes, approvals and observations.
+
+```sh
+conduit gate "git push --force origin main"    # APPROVE (tier critical, effect destructive, sandbox workspace-net)
+conduit hook install claude -env SUBSTRATE_CONFIG=$HOME/.config/conduit/conduit.yaml
+```
+
 ## For agents and other hosts
 
 ```sh
@@ -110,7 +127,8 @@ runbooks:
 
 Output goes to caster (`cas://sha256/...`) when `caster` is on PATH, else a local store
 (`conduit.blobs: caster|local`). Sandboxes: `ro`, `workspace`, `workspace-net`, `protect`
-(whole host, conduit's own state read-only); Linux needs `bwrap`.
+(whole host, conduit's own state read-only); Linux needs `bwrap`, macOS needs `srt`
+(`npm install -g @anthropic-ai/sandbox-runtime`).
 
 ## Development
 
@@ -131,9 +149,9 @@ for the security model.
 
 ## Known limits
 
-- Linux is the supported platform for this preview. Process identity checks
-  and orphan process-group termination use Linux `/proc`; macOS and Windows
-  are not supported yet.
+- Linux is the main platform. macOS is supported: process identity comes from
+  `kern.proc.pid`, and the sandbox is Anthropic's sandbox-runtime (`srt`, which
+  must be on PATH). Windows is not supported yet.
 - Parsing and policy are not a sandbox. Confinement is opt-in unless required
   by policy; Linux sandbox profiles require `bwrap` and usable user namespaces.
 - The HTTP API has no built-in TLS and binds loopback only. Use a trusted TLS proxy on the same host (list its name in

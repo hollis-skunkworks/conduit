@@ -47,6 +47,7 @@ type Service struct {
 	execs          sync.WaitGroup // executions in flight, drained by Shutdown
 	heartbeatEvery time.Duration
 	staleAfter     time.Duration
+	gw             *GatewayConfig // the CLI gateway (harness hooks); nil = not configured
 	// decide is the policy entry; a field so tests can make it misbehave.
 	decide func(*cmdparse.Parsed) policy.Decision
 }

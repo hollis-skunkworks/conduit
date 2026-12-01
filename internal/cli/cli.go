@@ -56,6 +56,20 @@ const usage = `conduit — governed command runtime
                               internal errors conduit recovered from (a ref is all a remote caller sees)
   conduit paths                 where data lives
 
+CLI gateway (harness hooks; docs/gateway.md):
+  conduit hook claude|codex|gemini|antigravity
+                              decide one hooked shell call (event JSON on stdin, the harness's reply on stdout)
+  conduit hook install <harness> [-conduit PATH] [-env NAME=VALUE]...
+                              print the harness config that installs the hook
+  conduit run -gateway [-wait 9m] -c "cmd"
+                              run through the gateway: ground runs, elevated runs sandboxed, critical waits for the owner
+  conduit gate [-json] "cmd"    gateway dry run: tier, action, sandbox, Registry view (exit 0, 4 approve, 3 deny)
+  conduit await [-wait 9m] <run>
+                              keep waiting for the owner's Gatecrasher decision on a pending gateway run, then run it
+  conduit registry refresh|status|observe [-dry-run]
+                              Registry snapshot for the hooks, and observations back to the Registry
+  conduit effects export        the built-in effect tables as a Registry prior (JSON)
+
 <run> is an id, or any unique prefix or suffix of one.
 Exit: the command's own code for run; 2 not found, 3 denied, 4 needs approval.
 `
@@ -113,6 +127,16 @@ func (c *cmd) dispatch(args []string) int {
 		code = c.reap(args[1:])
 	case "paths":
 		fmt.Fprintln(stdout, c.paths())
+	case "hook":
+		code = c.hook(args[1:])
+	case "gate":
+		code = c.gate(args[1:])
+	case "await":
+		code = c.await(args[1:])
+	case "effects":
+		code = c.effects(args[1:])
+	case "registry":
+		code = c.registryCmd(args[1:])
 	default:
 		fmt.Fprintf(stderr, "conduit: unknown command %q\n\n%s", args[0], usage)
 		return ExitError

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/hollis-labs/tools/conduit/internal/cmdparse"
@@ -59,7 +60,9 @@ func TestFormerBypassesNeedApproval(t *testing.T) {
 			executed++
 		}
 	}
-	if executed < 25 {
+	// macOS ships bash 3.2, where many probes are syntax errors: the side-effect
+	// proof is Linux's (CI); the verdicts above are asserted everywhere.
+	if executed < 25 && runtime.GOOS == "linux" {
 		t.Errorf("only %d of %d probes produced their side effect here; the corpus is no longer proving anything", executed, len(formerBypasses))
 	}
 }
