@@ -100,8 +100,7 @@ func (s *Service) GateCheck(cmd string) (*cmdparse.Parsed, gateway.Decision) {
 	var out gateway.Decision
 	err := panics.Call("gateway.Decide", func() error {
 		views := registry.Overlay(p, snap, time.Now())
-		var d policy.Decision
-		d = g.Policy.Decide(p)
+		d := g.Policy.Decide(p)
 		out = gateway.Decide(p, d, views)
 		return nil
 	})

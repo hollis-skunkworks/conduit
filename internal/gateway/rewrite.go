@@ -66,7 +66,7 @@ func Rewrite(r RunSpec) string {
 	return strings.Join(parts, " ")
 }
 
-// Unwrap recognises a command that is itself one plain `conduit run ... -c CMD`
+// Unwrap recognizes a command that is itself one plain `conduit run ... -c CMD`
 // invocation (an agent following the docs, or a rewrite seen again) and returns
 // CMD, so the gateway decides on what will actually run and re-emits its own
 // rewrite. Anything else (other flags, an argv form, a pipeline) is returned as

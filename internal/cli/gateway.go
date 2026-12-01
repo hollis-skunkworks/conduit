@@ -136,6 +136,7 @@ func (c *cmd) gate(args []string) int {
 		return ExitDenied
 	case gateway.Approve:
 		return ExitAsk
+	case gateway.Allow, gateway.Sandbox:
 	}
 	return ExitOK
 }

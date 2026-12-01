@@ -20,7 +20,7 @@ func StartTime(pid int) (int64, bool) {
 		return 0, false
 	}
 	st := kp.Proc.P_starttime
-	v := int64(st.Sec)*1_000_000 + int64(st.Usec)
+	v := st.Sec*1_000_000 + int64(st.Usec)
 	return v, v != 0
 }
 

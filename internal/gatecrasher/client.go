@@ -148,30 +148,30 @@ func (c Client) base() (string, error) {
 	return u.String(), nil
 }
 
-func (c Client) do(ctx context.Context, method, path string, body any, out any) (int, error) {
+func (c Client) do(ctx context.Context, method, path string, body any, out any) error {
 	if !c.Configured() {
-		return 0, ErrNotConfigured
+		return ErrNotConfigured
 	}
 	base, err := c.base()
 	if err != nil {
-		return 0, err
+		return err
 	}
 	key, err := os.ReadFile(c.KeyFile)
 	if err != nil {
-		return 0, fmt.Errorf("gatecrasher key: %w", err)
+		return fmt.Errorf("gatecrasher key: %w", err)
 	}
 	tok := strings.TrimSpace(string(key))
 	var rd io.Reader
 	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return 0, err
+		b, merr := json.Marshal(body)
+		if merr != nil {
+			return merr
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+path, rd)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	if body != nil {
@@ -183,30 +183,30 @@ func (c Client) do(ctx context.Context, method, path string, body any, out any) 
 	}
 	resp, err := hc.Do(req) //nolint:gosec // the URL is operator configuration, validated above; redirects are refused
 	if err != nil {
-		return 0, fmt.Errorf("gatecrasher unavailable: %w", err)
+		return fmt.Errorf("gatecrasher unavailable: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return resp.StatusCode, err
+		return err
 	}
 	if resp.StatusCode/100 != 2 {
 		var e approvalapi.Error
 		_ = json.Unmarshal(raw, &e)
-		return resp.StatusCode, fmt.Errorf("gatecrasher %s %s: %d %s %s", method, path, resp.StatusCode, e.Code, e.Message)
+		return fmt.Errorf("gatecrasher %s %s: %d %s %s", method, path, resp.StatusCode, e.Code, e.Message)
 	}
 	if out != nil {
-		if err := json.Unmarshal(raw, out); err != nil {
-			return resp.StatusCode, fmt.Errorf("gatecrasher answer: %w", err)
+		if err = json.Unmarshal(raw, out); err != nil {
+			return fmt.Errorf("gatecrasher answer: %w", err)
 		}
 	}
-	return resp.StatusCode, nil
+	return nil
 }
 
 // Submit files the request; resubmitting the same run returns the same approval.
 func (c Client) Submit(ctx context.Context, req approvalapi.SubmitRequest) (approvalapi.SubmitResponse, error) {
 	var out approvalapi.SubmitResponse
-	_, err := c.do(ctx, http.MethodPost, approvalapi.PathApprovals, req, &out)
+	err := c.do(ctx, http.MethodPost, approvalapi.PathApprovals, req, &out)
 	if err == nil && out.ApprovalID == "" {
 		err = errors.New("gatecrasher returned no approval id")
 	}
@@ -219,20 +219,19 @@ func (c Client) Await(ctx context.Context, id string, timeout time.Duration) (ap
 	if timeout > approvalapi.MaxAwait {
 		timeout = approvalapi.MaxAwait
 	}
-	_, err := c.do(ctx, http.MethodGet, approvalapi.PathApprovals+"/"+url.PathEscape(id)+"/await?timeout="+url.QueryEscape(timeout.String()), nil, &out)
+	err := c.do(ctx, http.MethodGet, approvalapi.PathApprovals+"/"+url.PathEscape(id)+"/await?timeout="+url.QueryEscape(timeout.String()), nil, &out)
 	return out, err
 }
 
 // Withdraw closes a pending approval that is no longer wanted.
 func (c Client) Withdraw(ctx context.Context, id string) error {
-	_, err := c.do(ctx, http.MethodPost, approvalapi.PathApprovals+"/"+url.PathEscape(id)+"/withdraw", map[string]any{}, nil)
-	return err
+	return c.do(ctx, http.MethodPost, approvalapi.PathApprovals+"/"+url.PathEscape(id)+"/withdraw", map[string]any{}, nil)
 }
 
 // Keys fetches the decision-signing keys.
 func (c Client) Keys(ctx context.Context) (approvalapi.JWKS, error) {
 	var out approvalapi.JWKS
-	_, err := c.do(ctx, http.MethodGet, approvalapi.PathJWKS, nil, &out)
+	err := c.do(ctx, http.MethodGet, approvalapi.PathJWKS, nil, &out)
 	return out, err
 }
 

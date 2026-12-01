@@ -100,7 +100,7 @@ func TestGatewayRunConfinesElevatedAndHoldsCritical(t *testing.T) {
 	if !errors.Is(err, ErrNotAsked) || run.State != store.StatePending || run.PolicyMode != PolicyModeGateway {
 		t.Fatalf("%v %+v", err, run)
 	}
-	if _, err := os.Stat(marker); err != nil {
+	if _, serr := os.Stat(marker); serr != nil {
 		t.Fatal("a critical command ran")
 	}
 	// elevated: approved only with its sandbox, which a request cannot weaken
@@ -167,7 +167,7 @@ func TestCriticalRunWaitsForAVerifiedOwnerDecision(t *testing.T) {
 	if err != nil || run.State != store.StateDone || run.Approval != "gatecrasher:apr_9" || run.ApprovedBy != "usr_owner" {
 		t.Fatalf("%v %+v", err, run)
 	}
-	if _, err := os.Stat(marker); err == nil {
+	if _, serr := os.Stat(marker); serr == nil {
 		t.Error("the approved command did not run")
 	}
 	if submitted.Kind != gatecrasher.Kind || !strings.Contains(submitted.Purpose, "rm ") {

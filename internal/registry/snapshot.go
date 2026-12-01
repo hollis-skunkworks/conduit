@@ -258,7 +258,7 @@ func Save(path string, s *Snapshot) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".registry-cli-*")
@@ -266,11 +266,11 @@ func Save(path string, s *Snapshot) error {
 		return err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(b); err != nil {
+	if _, err = tmp.Write(b); err != nil {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err = tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
 		return err
 	}

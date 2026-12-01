@@ -75,10 +75,10 @@ func sandboxConfig() SandboxConfig {
 	return sbxCfg
 }
 
-// srtSettings is the sandbox-runtime settings file (see its README: reads are
+// SRTConfig is the sandbox-runtime settings file (see its README: reads are
 // allowed unless denied, writes are denied unless allowed, the network is denied
 // unless a domain is allowed).
-type srtSettings struct {
+type SRTConfig struct {
 	Network struct {
 		AllowedDomains []string `json:"allowedDomains"`
 		DeniedDomains  []string `json:"deniedDomains"`
@@ -98,8 +98,8 @@ var secretReadPaths = []string{"~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc", "~/.c
 
 // SRTSettings maps a Conduit profile onto srt settings. scratch is a private
 // writable temporary directory for the command.
-func SRTSettings(name, workspace, scratch string, protect, netAllow []string) (srtSettings, error) {
-	var s srtSettings
+func SRTSettings(name, workspace, scratch string, protect, netAllow []string) (SRTConfig, error) {
+	var s SRTConfig
 	s.Network.AllowedDomains, s.Network.DeniedDomains = []string{}, []string{}
 	s.Filesystem.AllowRead, s.Filesystem.DenyWrite = []string{}, []string{}
 	s.Filesystem.DenyRead = append(append([]string{}, secretReadPaths...), protect...)
@@ -155,7 +155,7 @@ func applySRT(cmd *exec.Cmd, name, workspace string, protect []string) (func(), 
 	}
 	b, _ := json.Marshal(set)
 	file := filepath.Join(scratch, ".srt-settings.json")
-	if err := os.WriteFile(file, b, 0o600); err != nil {
+	if err = os.WriteFile(file, b, 0o600); err != nil {
 		cleanup()
 		return nil, err
 	}
@@ -180,7 +180,7 @@ const (
 var (
 	reVioWrite = regexp.MustCompile(`(?i)read-only file system|operation not permitted`)
 	reVioRead  = regexp.MustCompile(`(?i)permission denied`)
-	reVioNet   = regexp.MustCompile(`(?i)could not resolve host|temporary failure in name resolution|network is unreachable|name or service not known|nodename nor servname|dial tcp: lookup|getaddrinfo (eai_again|enotfound)|connection blocked|blocked by (the )?(sandbox|network allowlist)|proxy.*\b403\b|\b403\b.*proxy`)
+	reVioNet   = regexp.MustCompile(`(?i)could not resolve host|temporary failure in name resolution|network is unreachable|name or service not known|nodename nor servname|dial tcp: lookup|getaddrinfo (eai_again|enotfound)|connection blocked|blocked by (the )?(sandbox|network allowlist)|proxy.*\b403\b|\b403\b.*proxy|connect tunnel failed, response 403`)
 )
 
 // Violations estimates what a sandbox refused from a failed run's stderr tail.

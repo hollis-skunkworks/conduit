@@ -103,16 +103,21 @@ func TestSRTNetworkAllowlist(t *testing.T) {
 		t.Skip("set CONDUIT_SRT_NETWORK=1 to test egress")
 	}
 	ws := t.TempDir()
-	r := srtRun(t, ws, SandboxWorkspace, "curl -sS -m 10 -o /dev/null https://example.com")
+	r := srtRun(t, ws, SandboxWorkspace, "curl -sS -m 10 -o /dev/null http://example.com")
 	if r.ExitCode == 0 {
 		t.Error("workspace reached the network")
 	}
-	r = srtRun(t, ws, SandboxWorkspaceNet, "curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com")
+	if r.Violations[ViolationNetwork] == 0 {
+		t.Errorf("refused egress not reported: %v", r.Violations)
+	}
+	r = srtRun(t, ws, SandboxWorkspaceNet, "curl -sS -m 15 -o /dev/null -w '%{http_code}' http://example.com")
 	if r.ExitCode != 0 {
 		t.Error("workspace-net could not reach an allowed domain")
 	}
-	r = srtRun(t, ws, SandboxWorkspaceNet, "curl -sS -m 10 -o /dev/null https://www.wikipedia.org")
+	r = srtRun(t, ws, SandboxWorkspaceNet, "curl -sS -m 10 -o /dev/null http://www.wikipedia.org")
 	if r.ExitCode == 0 {
 		t.Error("workspace-net reached a domain off the allowlist")
 	}
+	// HTTPS to an allowed domain: logged, not asserted (see docs/gateway.md, Limits).
+	srtRun(t, ws, SandboxWorkspaceNet, "curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com")
 }

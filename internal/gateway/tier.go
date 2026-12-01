@@ -117,6 +117,7 @@ func Decide(p *cmdparse.Parsed, d policy.Decision, views []registry.SegmentView)
 			operatorAsk[r.Segment] = true
 		case policy.Allow:
 			operatorAllow[r.Segment] = true
+		case policy.Deny: // decided above: a deny never reaches here
 		}
 	}
 
@@ -147,6 +148,7 @@ func Decide(p *cmdparse.Parsed, d policy.Decision, views []registry.SegmentView)
 			needNet, needWrite = true, true
 		case cmdparse.EffectWrite, cmdparse.EffectExec, cmdparse.EffectUnknown, cmdparse.EffectDestructive:
 			needWrite = true
+		case cmdparse.EffectNone, cmdparse.EffectRead:
 		}
 		if s.Opaque || len(s.Redirects) > 0 {
 			needWrite = needWrite || s.Opaque || writesRedirect(s)
@@ -183,12 +185,12 @@ func segmentTier(s *cmdparse.Segment, v registry.SegmentView) (Tier, string) {
 	t, why := Ground, ""
 	switch s.Effect {
 	case cmdparse.EffectNone, cmdparse.EffectRead:
+	case cmdparse.EffectWrite, cmdparse.EffectNetwork, cmdparse.EffectExec:
+		t, why = Elevated, string(s.Effect)+" effect"
 	case cmdparse.EffectDestructive:
 		t, why = Critical, "destructive effect"
 	case cmdparse.EffectUnknown:
 		t, why = Elevated, "not in the effect tables or the Registry"
-	default:
-		t, why = Elevated, string(s.Effect)+" effect"
 	}
 	if s.Opaque {
 		t, why = maxTier(t, Elevated), "cannot be attested ("+strings.Join(s.Risks, ", ")+")"

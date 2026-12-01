@@ -29,7 +29,7 @@ type Aggregate struct {
 	Harnesses map[string]int64 // claude-code, codex, ...
 	Agents    map[string]int64
 	Flags     map[string]int64
-	Signals   map[string]int64 // tool_observation/1 behaviour signals
+	Signals   map[string]int64 // tool_observation/1 behavior signals
 	// The gateway's own counts; sent only when the Registry accepts them.
 	Verdicts   map[string]int64 // allow, sandbox, approve, deny
 	Tiers      map[string]int64

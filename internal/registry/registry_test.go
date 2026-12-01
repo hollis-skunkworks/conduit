@@ -22,7 +22,7 @@ func TestCLIDefinitionHashMatchesTheRegistry(t *testing.T) {
 		Payload json.RawMessage `json:"payload"`
 		Hash    string          `json:"hash"`
 	}
-	if err := json.Unmarshal(b, &f); err != nil {
+	if err = json.Unmarshal(b, &f); err != nil {
 		t.Fatal(err)
 	}
 	got, err := CLIDefinitionHash(f.Payload)
@@ -135,7 +135,7 @@ func TestFetchIsAllOrNothingAndSaves(t *testing.T) {
 		t.Fatalf("%+v", s.Entries)
 	}
 	f := filepath.Join(dir, "snap.json")
-	if err := Save(f, s); err != nil {
+	if err = Save(f, s); err != nil {
 		t.Fatal(err)
 	}
 	back, err := Load(f)
