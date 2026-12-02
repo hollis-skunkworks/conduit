@@ -68,7 +68,12 @@ func Rewrite(r RunSpec) string {
 
 // AwaitRewrite renders `conduit await <run>`: the command that executes a gateway run the
 // owner already approved, confined as the run records.
-func AwaitRewrite(r RunSpec, runID string) string {
+func AwaitRewrite(r RunSpec, runID string) string { return AwaitCommand(r, runID, "30s") }
+
+// AwaitCommand renders `conduit await -wait <wait> <run>` with the environment that finds
+// the gateway's configuration and store (SUBSTRATE_CONFIG, CONDUIT_DATA_DIR), so the
+// command works as printed from any shell, not only from inside a hook.
+func AwaitCommand(r RunSpec, runID, wait string) string {
 	q := func(s string) string {
 		out, err := syntax.Quote(s, syntax.LangBash)
 		if err != nil {
@@ -83,7 +88,7 @@ func AwaitRewrite(r RunSpec, runID string) string {
 			parts = append(parts, name+"="+q(val))
 		}
 	}
-	parts = append(parts, q(r.Binary), "await", "-wait", "30s", q(runID))
+	parts = append(parts, q(r.Binary), "await", "-wait", q(wait), q(runID))
 	return strings.Join(parts, " ")
 }
 
