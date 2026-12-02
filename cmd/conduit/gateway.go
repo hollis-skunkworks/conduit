@@ -25,7 +25,7 @@ func gatewayOption(g settings.Gateway, dirs appdirs.Dirs, getenv func(string) st
 		cache = ""
 	}
 	if err := cmdrun.ConfigureSandbox(cmdrun.SandboxConfig{Backend: g.Sandbox.Backend, SRTPath: g.Sandbox.SRTPath, NetworkAllow: g.Sandbox.NetworkAllow,
-		AllowTrustd: g.Sandbox.AllowTrustd, ReadPaths: g.Sandbox.ReadPaths, CacheDir: cache}); err != nil {
+		AllowTrustd: g.Sandbox.AllowTrustd, ReadPaths: g.Sandbox.ReadPaths, CacheDir: cache, DevWrite: g.Sandbox.DevWrite}); err != nil {
 		return nil, err
 	}
 	polPath := g.PolicyFile
@@ -61,7 +61,7 @@ func gatewayOption(g settings.Gateway, dirs appdirs.Dirs, getenv func(string) st
 		Critical: g.Critical, Wait: g.Wait(), Binary: selfBinary(), Env: env, MaxApprovals: g.MaxApprovals,
 		Registry: registry.Client{URL: g.Registry.URL, TokenFile: g.Registry.TokenFile}, SnapshotFile: snapFile,
 		Observe: g.Registry.Observe, ObserveGateway: g.Registry.ObserveGatewayFields, ObserveWindow: g.Registry.Window(),
-		Forward: fwd, QuickApprovals: g.QuickApprovals, ApprovalHold: settings.Duration(g.ApprovalHold, 0), DevProfile: g.Sandbox.DevProfile, Escalate: g.Sandbox.Escalate, GateTimeout: settings.Duration(g.Gatecrasher.Timeout, 20*time.Second),
+		Forward: fwd, QuickApprovals: g.QuickApprovals, ApprovalHold: settings.Duration(g.ApprovalHold, 0), DevProfile: g.Sandbox.DevProfile, Escalate: g.Sandbox.Escalate, DevSSHHosts: g.Sandbox.DevSSHHosts, GateTimeout: settings.Duration(g.Gatecrasher.Timeout, 20*time.Second),
 	}), nil
 }
 

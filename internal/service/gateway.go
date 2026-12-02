@@ -108,8 +108,9 @@ type GatewayConfig struct {
 	// the call before answering "pending" (default 2s; Codex always 2s).
 	ApprovalHold time.Duration
 	// DevProfile and Escalate: see settings.GatewaySandbox (the owner's manual dev sessions).
-	DevProfile bool
-	Escalate   bool
+	DevProfile  bool
+	Escalate    bool
+	DevSSHHosts []string
 }
 
 // WithGateway enables the gateway.
@@ -159,6 +160,7 @@ func (s *Service) GateCheck(cmd string) (*cmdparse.Parsed, gateway.Decision) {
 		out = gateway.Decide(p, d, views)
 		if g.DevProfile {
 			devProfile(p, &out)
+			devSSH(p, &out, g.DevSSHHosts)
 		}
 		return nil
 	})

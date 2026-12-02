@@ -1,6 +1,8 @@
 package cmdrun
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -83,5 +85,26 @@ func TestParseSandboxLog(t *testing.T) {
 	v := ParseSandboxLog(sampleSandboxLog, "CMD64_Y2F0_END")
 	if v[ViolationFSRead] != 5 || v[ViolationFSWrite] != 1 || v[ViolationOther] != 0 || len(v) != 2 {
 		t.Fatalf("%v", v)
+	}
+}
+
+func TestDevWriteAndDenyWrite(t *testing.T) {
+	old := sandboxConfig()
+	defer func() { _ = ConfigureSandbox(old) }()
+	_ = ConfigureSandbox(SandboxConfig{Backend: BackendSRT, DevWrite: []string{"/work/dev/workspaces", "~/.gemini/antigravity-cli/brain"}})
+	s, err := SRTSettings(SandboxDev, "/w", "/s", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := os.UserHomeDir()
+	if !slices.Contains(s.Filesystem.AllowWrite, "/work/dev/workspaces") || !slices.Contains(s.Filesystem.AllowWrite, filepath.Join(home, ".gemini/antigravity-cli/brain")) {
+		t.Errorf("allow %v", s.Filesystem.AllowWrite)
+	}
+	if !slices.Contains(s.Filesystem.DenyWrite, filepath.Join(home, ".claude/settings.json")) || !slices.Contains(s.Filesystem.DenyWrite, filepath.Join(home, ".gemini/config")) {
+		t.Errorf("deny %v", s.Filesystem.DenyWrite)
+	}
+	w, _ := SRTSettings(SandboxWorkspace, "/w", "/s", nil, nil)
+	if slices.Contains(w.Filesystem.AllowWrite, "/work/dev/workspaces") {
+		t.Error("workspace profile must not get dev writes")
 	}
 }

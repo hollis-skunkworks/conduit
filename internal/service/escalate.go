@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -220,4 +221,59 @@ func selfName() string {
 		return os.Args[0]
 	}
 	return "conduit"
+}
+
+// sshValueFlags are the ssh options that take a value.
+var sshValueFlags = map[string]bool{"-b": true, "-c": true, "-D": true, "-E": true, "-e": true, "-F": true, "-I": true, "-i": true, "-J": true,
+	"-L": true, "-l": true, "-m": true, "-O": true, "-o": true, "-p": true, "-Q": true, "-R": true, "-S": true, "-W": true, "-w": true}
+
+// sshHost is the destination host of an ssh segment ("" when it cannot be told).
+func sshHost(s *cmdparse.Segment) string {
+	for i := 1; i < len(s.Argv); i++ {
+		a := s.Argv[i]
+		if i < len(s.DynArg) && s.DynArg[i] {
+			return ""
+		}
+		switch {
+		case sshValueFlags[a]:
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			if _, h, ok := strings.Cut(a, "@"); ok {
+				return h
+			}
+			return a
+		}
+	}
+	return ""
+}
+
+// devSSH lets a line that is ssh to a fleet host (plus reads) run outside the sandbox:
+// ssh needs ~/.ssh and direct connections, which the srt profiles refuse. The remote
+// command is still judged (its segments count for the tier and the deny floor); only a
+// line the gateway would merely sandbox is affected, and ssh anywhere else stays confined.
+func devSSH(p *cmdparse.Parsed, d *gateway.Decision, hosts []string) {
+	if d.Action != gateway.Sandbox || len(hosts) == 0 {
+		return
+	}
+	found := ""
+	for i := range p.Segments {
+		s := &p.Segments[i]
+		switch {
+		case s.Bin == "ssh":
+			h := sshHost(s)
+			if h == "" || !slices.Contains(hosts, h) {
+				return
+			}
+			found = h
+		case s.Via == "ssh":
+		case s.Effect == cmdparse.EffectRead || s.Effect == cmdparse.EffectNone:
+		default:
+			return
+		}
+	}
+	if found != "" {
+		d.Sandbox = cmdrun.SandboxNone
+		d.Reasons = append(d.Reasons, "dev-ssh: ssh to fleet host "+found+" runs outside the sandbox (it needs ~/.ssh); the remote command was judged as well")
+	}
 }

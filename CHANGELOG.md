@@ -21,6 +21,9 @@ section before running the repository release script. No releases are tagged yet
 
 ### Added
 
+- Dev profile for manual sessions: `dev_write` (workspaces, temp, harness scratch, caches; harness settings and hook files
+  stay read-only) and `dev_ssh_hosts` (ssh to fleet hosts runs outside the sandbox; the remote command is still judged).
+
 - The approval round trip (CW-20261202-0029): a quick-approval hook waits `approval_hold` for the decision, answers
   APPROVAL PENDING with how to go on, and an identical re-run by the same agent (any session) redeems the approved run
   once. `conduit sync` settles decided approvals.
