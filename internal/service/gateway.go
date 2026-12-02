@@ -391,7 +391,7 @@ func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eve
 		return deny("conduit: DENIED. The owner denied this command (Gatecrasher " + apr + ", run " + run.ID + "). It did not run and will not run; " +
 			"running it again does not ask again. Do not retry variants of it. If it is still needed, ask the owner directly.")
 	case errors.Is(err, ErrStillPending):
-		return deny(pendingWhy(apr, run.ID, sbx, g.Binary))
+		return deny(pendingWhy(apr, run.ID, sbx, s.awaitCommand(run.ID)))
 	case errors.Is(err, ErrExpired):
 		return deny("conduit: the approval window closed without a decision (Gatecrasher " + apr + "). It was not run. Running the same command again asks again.")
 	}
@@ -400,13 +400,10 @@ func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eve
 
 // pendingWhy tells the agent an approval is pending and exactly how to go on, so it
 // waits for the owner instead of giving up or working around the gateway.
-func pendingWhy(apr, runID, sbx, bin string) string {
-	if bin == "" {
-		bin = "conduit"
-	}
+func pendingWhy(apr, runID, sbx, awaitCmd string) string {
 	return "conduit: APPROVAL PENDING. This command needs the owner's approval and has not run yet: Gatecrasher " + apr + ", run " + runID + ". " +
 		"It is not refused. To go on: once the owner approves, run exactly the same command again, with the same text in the same directory, " +
-		"and it runs once in the " + sbx + " sandbox. Or run `" + bin + " await " + runID + "` to wait for the decision (up to 9 minutes) and run it. " +
+		"and it runs once in the " + sbx + " sandbox. Or run `" + awaitCmd + "` to wait for the decision (up to 9 minutes) and run it. " +
 		"Do not change the command or split it up to get around the approval. Do other work meanwhile, or tell the owner it is waiting for approval " + apr + "."
 }
 
@@ -651,7 +648,7 @@ func (s *Service) awaitDecision(ctx context.Context, idFrag string, wait time.Du
 		left := time.Until(deadline)
 		if left <= 0 {
 			full, _ := s.store.GetRun(run.ID)
-			return full, fmt.Errorf("%w: run %s, Gatecrasher %s (resume: conduit await %s)", ErrStillPending, run.ID, sub.ApprovalID, run.ID)
+			return full, fmt.Errorf("%w: run %s, Gatecrasher %s (resume: %s)", ErrStillPending, run.ID, sub.ApprovalID, s.awaitCommand(run.ID))
 		}
 		a, err := g.Gate.Await(ctx, sub.ApprovalID, min(left, 55*time.Second))
 		if err != nil {
@@ -717,4 +714,15 @@ func approvalReasons(run *store.Run, gw []string) []string {
 	}
 	out = append(out, "once approved it runs in the sandbox: "+sbx)
 	return append(out, gw...)
+}
+
+// awaitCommand is the command that waits for and runs a gateway run, exactly as an agent
+// or the owner can paste it: the conduit binary with the hook's configuration and store.
+func (s *Service) awaitCommand(runID string) string {
+	g := s.gateway()
+	bin := g.Binary
+	if bin == "" {
+		bin = selfName()
+	}
+	return gateway.AwaitCommand(gateway.RunSpec{Env: g.Env, Binary: bin}, runID, "9m")
 }

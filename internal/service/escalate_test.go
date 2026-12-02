@@ -69,7 +69,7 @@ func TestEscalateSandboxFilesAnApproval(t *testing.T) {
 	if err != nil || esc == nil {
 		t.Fatalf("escalate: %v %v", esc, err)
 	}
-	if esc.Profile != "" || esc.Run.State != store.StatePending || !strings.Contains(esc.Message, "await "+esc.Run.ID) || !strings.Contains(esc.Message, "apr_") {
+	if esc.Profile != "" || esc.Run.State != store.StatePending || !strings.Contains(esc.Message, "await -wait 9m "+esc.Run.ID) || !strings.Contains(esc.Message, "apr_") {
 		t.Errorf("escalation %+v", esc)
 	}
 	// a repeat resumes the same approval

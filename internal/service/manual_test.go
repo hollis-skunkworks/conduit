@@ -294,3 +294,22 @@ func TestReportViewsFollowUpdates(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestPendingMessagePrintsAWorkingAwaitCommand(t *testing.T) {
+	gc, _ := fakeGate(t, approvalapi.Outcome(""), approvalapi.Actor{})
+	s := newSvc(t, WithGateway(GatewayConfig{Binary: "/opt/conduit", Gate: gc, QuickApprovals: true,
+		Env: []string{"SUBSTRATE_CONFIG=/cfg/conduit.yaml", "CONDUIT_DATA_DIR=/data/gw"}}))
+	res, _ := s.Gate(context.Background(), manualCall(t, "PreToolUse", "rm notes.tmp", t.TempDir(), "a1", nil))
+	want := "SUBSTRATE_CONFIG=/cfg/conduit.yaml CONDUIT_DATA_DIR=/data/gw /opt/conduit await -wait 9m "
+	if !strings.Contains(res.Reply.Reason, want) {
+		t.Fatalf("pending message %q lacks %q", res.Reply.Reason, want)
+	}
+	// that exact command passes the hook unconfined (it only runs an approved run)
+	i := strings.Index(res.Reply.Reason, want)
+	cmd := res.Reply.Reason[i:]
+	cmd = cmd[:strings.Index(cmd, "`")]
+	r, _ := s.Gate(context.Background(), manualCall(t, "PreToolUse", cmd, t.TempDir(), "a2", nil))
+	if r.Decision.Action != gateway.Allow || r.Reply.Rewrite != "" {
+		t.Errorf("printed await command %q: %+v", cmd, r.Decision)
+	}
+}

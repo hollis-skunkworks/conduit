@@ -141,11 +141,11 @@ func (s *Service) EscalateSandbox(ctx context.Context, run *store.Run) (*Escalat
 	}
 	switch {
 	case err == nil && esc.State == store.StateApproved:
-		out.Message = fmt.Sprintf("conduit: the owner already approved re-running this with %s (Gatecrasher %s). Run `%s await %s` to run it.", prof, apr, selfName(), esc.ID)
+		out.Message = fmt.Sprintf("conduit: the owner already approved re-running this with %s (Gatecrasher %s). Run `%s` to run it.", prof, apr, s.awaitCommand(esc.ID))
 	case errors.Is(err, ErrStillPending):
 		out.Message = fmt.Sprintf("conduit: the sandbox refused this command (%s). An approval to re-run it with %s (%s) is pending with the owner: Gatecrasher %s, run %s. "+
-			"To wait for the decision and run it, use `%s await %s` (waits up to 9 minutes; run it again to keep waiting). Do not work around the sandbox.",
-			refusedText(refused), prof, allows, apr, esc.ID, selfName(), esc.ID)
+			"To wait for the decision and run it, use `%s` (waits up to 9 minutes; run it again to keep waiting). Do not work around the sandbox.",
+			refusedText(refused), prof, allows, apr, esc.ID, s.awaitCommand(esc.ID))
 	case errors.Is(err, ErrDenied):
 		out.Message = "conduit: the owner denied re-running this command with a wider sandbox (Gatecrasher " + apr + "). Do not work around the sandbox."
 	default:
