@@ -92,7 +92,7 @@ func TestDevSSH(t *testing.T) {
 	for cmd, want := range map[string]string{
 		"ssh fleet-hub true": cmdrun.SandboxNone,
 		"ssh -o BatchMode=yes chrispian@fleet-hub 'ls /tmp'": cmdrun.SandboxNone,
-		"ssh other-host true":                               cmdrun.SandboxDev,
+		"ssh other-host true":                                cmdrun.SandboxDev,
 		"ssh fleet-hub true && touch x":                      cmdrun.SandboxDev,
 	} {
 		if _, d := s.GateCheck(cmd); d.Sandbox != want {
