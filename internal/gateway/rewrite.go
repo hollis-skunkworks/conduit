@@ -66,6 +66,27 @@ func Rewrite(r RunSpec) string {
 	return strings.Join(parts, " ")
 }
 
+// AwaitRewrite renders `conduit await <run>`: the command that executes a gateway run the
+// owner already approved, confined as the run records.
+func AwaitRewrite(r RunSpec, runID string) string {
+	q := func(s string) string {
+		out, err := syntax.Quote(s, syntax.LangBash)
+		if err != nil {
+			return "''"
+		}
+		return out
+	}
+	var parts []string
+	for _, kv := range r.Env {
+		name, val, ok := strings.Cut(kv, "=")
+		if ok && envName.MatchString(name) {
+			parts = append(parts, name+"="+q(val))
+		}
+	}
+	parts = append(parts, q(r.Binary), "await", "-wait", "30s", q(runID))
+	return strings.Join(parts, " ")
+}
+
 // Unwrap recognizes a command that is itself one plain `conduit run ... -c CMD`
 // invocation (an agent following the docs, or a rewrite seen again) and returns
 // CMD, so the gateway decides on what will actually run and re-emits its own
@@ -124,4 +145,31 @@ func shellJoin(words []string) string {
 		q = append(q, s)
 	}
 	return strings.Join(q, " ")
+}
+
+// IsAwait recognizes a plain `<binary> await [-wait D] [-q] <run>`, where binary is the
+// absolute path of this conduit (never a program that is merely named conduit).
+func IsAwait(p *cmdparse.Parsed, binary string) bool {
+	if p.Err != "" || len(p.Segments) != 1 || binary == "" || !path.IsAbs(binary) {
+		return false
+	}
+	s := p.Segments[0]
+	if s.Opaque || len(s.Argv) < 3 || s.Argv[0] != binary || s.Argv[1] != "await" || len(s.Wrappers) > 0 || len(s.Redirects) > 0 || len(s.Env) > 0 && !onlyConduitEnv(s.Env) {
+		return false
+	}
+	for i := 2; i < len(s.Argv); i++ {
+		if d := s.DynArg; i < len(d) && d[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func onlyConduitEnv(names []string) bool {
+	for _, n := range names {
+		if n != "SUBSTRATE_CONFIG" && n != "CONDUIT_DATA_DIR" {
+			return false
+		}
+	}
+	return true
 }

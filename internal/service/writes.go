@@ -16,11 +16,13 @@ func (s *Service) RecordWrites(c *gateway.Call) (int, error) {
 	}
 	n := 0
 	for _, w := range c.Writes() {
-		err := s.store.InsertHarnessWrite(&store.HarnessWrite{ID: "hw_" + newID(), At: time.Now(), Harness: c.Harness, Session: c.SessionID,
-			Seat: c.Seat, Role: c.Role, Tool: c.ToolName, ToolUse: c.ToolUseID, Path: s.text(w.Path, 4000), Op: w.Op})
+		id := "hw_" + newID()
+		err := s.store.InsertHarnessWrite(&store.HarnessWrite{ID: id, At: time.Now(), Harness: c.Harness, Session: c.SessionID,
+			Seat: c.Seat, Role: c.Role, AgentLabel: c.AgentLabel, Tool: c.ToolName, ToolUse: c.ToolUseID, Path: s.text(w.Path, 4000), Op: w.Op})
 		if err != nil {
 			return n, err
 		}
+		s.enqueue(store.OutboxWrite, id)
 		n++
 	}
 	return n, nil

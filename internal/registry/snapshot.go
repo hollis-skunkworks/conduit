@@ -33,7 +33,8 @@ const SnapshotSchema = "conduit.registry-cli/1"
 
 // MaxAge is how old a snapshot may be before it is treated as stale: its
 // classifications are then not applied and the built-in tables decide.
-const MaxAge = 10 * time.Minute
+// conduit.gateway.registry.max_age sets it (a machine that is often offline keeps a longer one).
+var MaxAge = 10 * time.Minute
 
 // Rule is a classification/2 argument or flag rule.
 type Rule struct {

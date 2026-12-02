@@ -64,6 +64,9 @@ type Call struct {
 	Outcome *Outcome
 	// Seat and Role are what the planter says this hook serves (CONDUIT_SEAT, CONDUIT_ROLE).
 	Seat, Role string
+	// AgentLabel names the agent the hook serves when the installer says (CONDUIT_AGENT,
+	// e.g. human-driven:claude-code for the owner's manual sessions).
+	AgentLabel string
 	// response is a post-tool event's tool response, read only for write provenance (Writes).
 	response any
 }

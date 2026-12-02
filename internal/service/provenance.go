@@ -69,8 +69,11 @@ func (s *Service) recordCreated(e *store.GateEvent, runID, source string, paths 
 		return
 	}
 	for _, p := range paths {
-		_ = s.store.InsertCreatedPath(&store.CreatedPath{ID: "cp_" + newID(), At: time.Now(), Path: s.text(p, 4000), Agent: agentID(e),
-			Harness: e.Harness, Session: e.Session, Seat: e.Seat, RunID: runID, Source: source})
+		id := "cp_" + newID()
+		if s.store.InsertCreatedPath(&store.CreatedPath{ID: id, At: time.Now(), Path: s.text(p, 4000), Agent: agentID(e),
+			Harness: e.Harness, Session: e.Session, Seat: e.Seat, RunID: runID, Source: source}) == nil {
+			s.enqueue(store.OutboxCreated, id)
+		}
 	}
 }
 
@@ -142,7 +145,10 @@ func (s *Service) createdBy(agent, path string, before time.Time) *CreatedBy {
 		}
 		for _, w := range writes {
 			if w.Path == p {
-				who := w.Seat
+				who := w.AgentLabel
+				if who == "" {
+					who = w.Seat
+				}
 				if who == "" {
 					who = w.Harness + ":" + w.Session
 				}

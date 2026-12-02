@@ -33,14 +33,21 @@ type GateEvent struct {
 	// PreAbsent lists (JSON) the paths the command could create that did not exist at
 	// PreToolUse; confirmed against the file system once the command succeeded.
 	PreAbsent string
+	// AgentLabel is the agent the hook was planted for (CONDUIT_AGENT), when it says.
+	AgentLabel string
+	// Node is the machine a forwarded event came from; "" for this machine's own.
+	Node string
+	// RunState is the state of the event's run: as forwarded (rows with a Node), or the
+	// state this machine last forwarded (its own rows).
+	RunState string
 }
 
 // InsertGateEvent records a gateway decision.
 func (s *Store) InsertGateEvent(e *GateEvent) error {
-	_, err := s.exec(`INSERT INTO gate_events(id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,seat,role,segments,pre_absent)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.exec(`INSERT INTO gate_events(id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,seat,role,segments,pre_absent,agent_label)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.ID, ts(e.At), e.Harness, e.Session, e.Agent, e.Tool, e.Cwd, e.Command, orJSON(e.Tools), orJSON(e.Registry), orJSON(e.Unknown),
-		e.Effect, e.Tier, e.Action, e.Sandbox, orJSON(e.Reasons), e.RunID, e.ToolUse, e.Seat, e.Role, orJSON(e.Segments), orJSON(e.PreAbsent))
+		e.Effect, e.Tier, e.Action, e.Sandbox, orJSON(e.Reasons), e.RunID, e.ToolUse, e.Seat, e.Role, orJSON(e.Segments), orJSON(e.PreAbsent), e.AgentLabel)
 	return err
 }
 
@@ -50,13 +57,13 @@ func (s *Store) LinkGateEvent(id, runID string) error {
 	return err
 }
 
-const gateCols = `id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,outcome,seat,role,segments,pre_absent`
+const gateCols = `id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,outcome,seat,role,segments,pre_absent,agent_label,node,run_state`
 
 func scanGate(sc interface{ Scan(...any) error }) (*GateEvent, error) {
 	var e GateEvent
 	var at string
 	if err := sc.Scan(&e.ID, &at, &e.Harness, &e.Session, &e.Agent, &e.Tool, &e.Cwd, &e.Command, &e.Tools, &e.Registry, &e.Unknown,
-		&e.Effect, &e.Tier, &e.Action, &e.Sandbox, &e.Reasons, &e.RunID, &e.ToolUse, &e.Outcome, &e.Seat, &e.Role, &e.Segments, &e.PreAbsent); err != nil {
+		&e.Effect, &e.Tier, &e.Action, &e.Sandbox, &e.Reasons, &e.RunID, &e.ToolUse, &e.Outcome, &e.Seat, &e.Role, &e.Segments, &e.PreAbsent, &e.AgentLabel, &e.Node, &e.RunState); err != nil {
 		return nil, err
 	}
 	e.At = parseTS(at)
@@ -116,7 +123,7 @@ func (s *Store) SetGateOutcome(harness, session, toolUse, outcome string) (*Gate
 	if toolUse == "" {
 		return nil, ErrNotFound
 	}
-	e, err := scanGate(s.queryRow(`SELECT `+gateCols+` FROM gate_events WHERE harness=? AND session=? AND tool_use_id=? AND outcome='' ORDER BY at DESC LIMIT 1`,
+	e, err := scanGate(s.queryRow(`SELECT `+gateCols+` FROM gate_events WHERE harness=? AND session=? AND tool_use_id=? AND outcome='' AND node='' ORDER BY at DESC LIMIT 1`,
 		harness, session, toolUse))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -146,7 +153,7 @@ func (s *Store) FindGatewayRun(principal, session, cwd, command string, since ti
 
 // SessionEvents lists a harness session's gate events at or after since, oldest first.
 func (s *Store) SessionEvents(harness, session string, since time.Time) ([]*GateEvent, error) {
-	rows, err := s.query(`SELECT `+gateCols+` FROM gate_events WHERE harness=? AND session=? AND at>=? ORDER BY at`, harness, session, ts(since))
+	rows, err := s.query(`SELECT `+gateCols+` FROM gate_events WHERE harness=? AND session=? AND at>=? AND node='' ORDER BY at`, harness, session, ts(since))
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +174,7 @@ func (s *Store) SeatEvents(seat string, since time.Time) ([]*GateEvent, error) {
 	if seat == "" {
 		return nil, nil
 	}
-	rows, err := s.query(`SELECT `+gateCols+` FROM gate_events WHERE seat=? AND at>=? ORDER BY at`, seat, ts(since))
+	rows, err := s.query(`SELECT `+gateCols+` FROM gate_events WHERE seat=? AND at>=? AND node='' ORDER BY at`, seat, ts(since))
 	if err != nil {
 		return nil, err
 	}
@@ -197,4 +204,44 @@ func (s *Store) GateRequest(runID string) (string, error) {
 		return "", ErrNotFound
 	}
 	return r, err
+}
+
+// UpsertForwarded stores a gate event another machine forwarded, replacing an earlier
+// copy of it (a later copy carries its outcome and run state).
+func (s *Store) UpsertForwarded(e *GateEvent) error {
+	if e.Node == "" {
+		return errors.New("a forwarded gate event needs its node")
+	}
+	_, err := s.exec(`INSERT INTO gate_events(id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,seat,role,segments,pre_absent,agent_label,outcome,node,run_state)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET outcome=excluded.outcome, run_id=excluded.run_id, run_state=excluded.run_state
+		WHERE gate_events.node=excluded.node`,
+		e.ID, ts(e.At), e.Harness, e.Session, e.Agent, e.Tool, e.Cwd, e.Command, orJSON(e.Tools), orJSON(e.Registry), orJSON(e.Unknown),
+		e.Effect, e.Tier, e.Action, e.Sandbox, orJSON(e.Reasons), e.RunID, e.ToolUse, e.Seat, e.Role, orJSON(e.Segments), orJSON(e.PreAbsent),
+		e.AgentLabel, e.Outcome, e.Node, e.RunState)
+	return err
+}
+
+// LinkedEvents lists this machine's gate events since a time that became a run, oldest first.
+func (s *Store) LinkedEvents(since time.Time) ([]*GateEvent, error) {
+	rows, err := s.query(`SELECT `+gateCols+` FROM gate_events WHERE at>=? AND run_id<>'' AND node='' ORDER BY at`, ts(since))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*GateEvent
+	for rows.Next() {
+		e, err := scanGate(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// SetForwardedRunState remembers the run state last forwarded for a local event.
+func (s *Store) SetForwardedRunState(id, state string) error {
+	_, err := s.exec(`UPDATE gate_events SET run_state=? WHERE id=? AND node=''`, state, id)
+	return err
 }

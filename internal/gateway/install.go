@@ -37,8 +37,8 @@ func HookCommand(harness string, o InstallOptions) (string, error) {
 	}
 	arg := map[string]string{ClaudeCode: "claude", Codex: "codex", GeminiCLI: "gemini", Antigravity: "antigravity"}[harness]
 	parts = append(parts, b, "hook", arg)
-	if o.Boundary == BoundaryHarness {
-		parts = append(parts, "--boundary", BoundaryHarness)
+	if o.Boundary == BoundaryHarness || o.Boundary == BoundaryAuto && harness == Codex {
+		parts = append(parts, "--boundary", o.Boundary)
 	}
 	return strings.Join(parts, " "), nil
 }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -32,7 +33,12 @@ type ReportApproval struct {
 
 // SeatReport is one seat's gateway traffic in a report window.
 type SeatReport struct {
-	Seat       string           `json:"seat"`
+	Seat string `json:"seat"`
+	// Manual marks the owner's own sessions (seat manual/<machine>), forwarded from the
+	// machine named in Nodes; Agents counts calls per agent label (human-driven:<harness>).
+	Manual     bool             `json:"manual,omitempty"`
+	Nodes      []string         `json:"nodes,omitempty"`
+	Agents     map[string]int   `json:"agents,omitempty"`
 	Role       string           `json:"role,omitempty"`
 	Calls      int              `json:"calls"`
 	Sessions   int              `json:"sessions"`
@@ -72,7 +78,7 @@ func (s *Service) GateReport(from, to time.Time, failures []HookFailure) (*GateR
 		r := seats[name]
 		if r == nil {
 			r = &SeatReport{Seat: name, Harnesses: map[string]int{}, Actions: map[string]int{}, Violations: map[string]int{},
-				Approvals: []ReportApproval{}, Denied: []string{}}
+				Approvals: []ReportApproval{}, Denied: []string{}, Manual: strings.HasPrefix(name, ManualSeatPrefix), Agents: map[string]int{}}
 			seats[name] = r
 		}
 		return r
@@ -88,6 +94,12 @@ func (s *Service) GateReport(from, to time.Time, failures []HookFailure) (*GateR
 		}
 		r.Calls++
 		r.Harnesses[e.Harness]++
+		if e.AgentLabel != "" {
+			r.Agents[e.AgentLabel]++
+		}
+		if e.Node != "" && !slices.Contains(r.Nodes, e.Node) {
+			r.Nodes = append(r.Nodes, e.Node)
+		}
 		r.Actions[e.Action]++
 		if sessions[r.Seat] == nil {
 			sessions[r.Seat] = map[string]bool{}
@@ -99,8 +111,10 @@ func (s *Service) GateReport(from, to time.Time, failures []HookFailure) (*GateR
 		case string(gateway.Approve):
 			a := ReportApproval{At: e.At, Harness: e.Harness, Command: shorten(e.Command, 120), Run: e.RunID}
 			if e.RunID != "" {
-				if run, err := s.store.GetRun(e.RunID); err == nil {
+				if run, err := s.store.GetRun(e.RunID); err == nil && e.Node == "" {
 					a.State = run.State
+				} else if e.Node != "" {
+					a.State = e.RunState // forwarded: the state the machine last reported
 				}
 			}
 			r.Approvals = append(r.Approvals, a)

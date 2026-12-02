@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -92,6 +93,20 @@ type GatewayConfig struct {
 	Observe        bool
 	ObserveGateway bool
 	ObserveWindow  time.Duration
+	// Forward sends this machine's records to the Conduit on the hub (the owner's
+	// manual sessions on another machine); nil: records stay here.
+	Forward *Forwarder
+	// QuickApprovals never holds a critical call for the owner's decision: the hook files
+	// the approval (or finds the existing one), looks for a decision for a moment, and
+	// refuses with the approval id; the same command run again after the decision runs.
+	// Harness-boundary seats always behave this way.
+	QuickApprovals bool
+	// GateTimeout bounds each Gatecrasher exchange a hook makes (default 20s): an
+	// unreachable Gatecrasher refuses the critical command instead of hanging the call.
+	GateTimeout time.Duration
+	// DevProfile and Escalate: see settings.GatewaySandbox (the owner's manual dev sessions).
+	DevProfile bool
+	Escalate   bool
 }
 
 // WithGateway enables the gateway.
@@ -139,6 +154,9 @@ func (s *Service) GateCheck(cmd string) (*cmdparse.Parsed, gateway.Decision) {
 		views := registry.Overlay(p, snap, time.Now())
 		d := g.Policy.Decide(p)
 		out = gateway.Decide(p, d, views)
+		if g.DevProfile {
+			devProfile(p, &out)
+		}
 		return nil
 	})
 	if err != nil {
@@ -175,6 +193,12 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 		cmd = inner
 	}
 	_, dec := s.GateCheck(cmd)
+	if gateway.IsAwait(cmdparse.Parse(cmd), g.Binary) {
+		// `conduit await <run>` only executes a run the owner approved, in the sandbox it
+		// was approved with; confining it again would nest sandboxes.
+		dec = gateway.Decision{Action: gateway.Allow, Tier: gateway.Ground, Effect: cmdparse.EffectExec, Verdict: "allow",
+			Reasons: []string{"allow conduit-await: runs an owner-approved gateway run in its recorded sandbox"}}
+	}
 	res := &GateResult{EventID: newID(), Command: cmd, Decision: dec}
 
 	var advice []gateway.Advice
@@ -236,6 +260,7 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 	if err := s.recordGate(c, res); err != nil {
 		return nil, fmt.Errorf("record the gateway decision: %w", err)
 	}
+	s.enqueue(store.OutboxGate, res.EventID)
 	var reply gateway.Reply
 	harnessBoundary := c.Boundary == gateway.BoundaryHarness
 	spec := gateway.RunSpec{Env: g.Env, Binary: g.Binary, Harness: c.Harness, Session: c.SessionID, Parent: "gate:" + res.EventID, Dir: c.Dir, Sandbox: dec.Sandbox, Command: cmd}
@@ -255,10 +280,11 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 		fb = append(fb, gateway.Feedback{Rule: "gateway", Severity: gateway.Info, Message: fmt.Sprintf("conduit: %s tier, runs confined in the %s sandbox and is recorded (run linked to gate event %s). If it fails because the sandbox refused a write or the network, say so rather than working around it.", dec.Tier, dec.Sandbox, res.EventID)})
 	case gateway.Approve:
 		switch {
-		case harnessBoundary && g.Critical == CriticalApprove && g.Gate.Configured():
-			// The hook runs outside the harness sandbox: hold the call here until the owner
-			// decides, then let the harness run it in its own sandbox.
-			r, why2 := s.harnessApproval(ctx, c, cmd, res.EventID)
+		case (harnessBoundary || g.QuickApprovals) && g.Critical == CriticalApprove && g.Gate.Configured():
+			// The hook runs outside the harness sandbox: file the approval here, answer at
+			// once, and let a re-run after the owner's decision go ahead (in the harness's
+			// sandbox, or for the Conduit boundary through `conduit await <run>`).
+			r, why2 := s.harnessApproval(ctx, c, cmd, res.EventID, spec)
 			reply = r
 			if why2 != "" {
 				fb = append(fb, gateway.Feedback{Rule: "gateway", Severity: gateway.Warn, Message: why2})
@@ -298,18 +324,43 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 // harnessApproval files (or resumes) the gateway run for a critical command of a
 // harness-boundary seat, looks for the owner's verified decision without blocking, and
 // answers the hook: allow (the harness runs it in its sandbox) or deny with why.
-func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eventID string) (gateway.Reply, string) {
+func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eventID string, spec gateway.RunSpec) (gateway.Reply, string) {
 	deny := func(why string) (gateway.Reply, string) {
 		return gateway.Reply{Decision: hooks.DecisionDeny, Reason: why}, ""
 	}
+	// Every Gatecrasher exchange is bounded: an unreachable hub refuses the command, it never hangs the call.
+	gt := s.gateway().GateTimeout
+	if gt <= 0 {
+		gt = 20 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, gt)
+	defer cancel()
 	run, err := s.store.FindGatewayRun(s.principalOf(ctx), c.SessionID, c.Dir, cmd, time.Now().Add(-s.approvalTTL))
 	if errors.Is(err, store.ErrNotFound) {
 		run, err = s.Submit(ctx, RunRequest{Command: cmd, Dir: c.Dir, Session: c.SessionID, Parent: "gate:" + eventID, Gateway: true})
 	} else if err == nil {
 		_ = s.store.LinkGateEvent(eventID, run.ID)
+		s.enqueue(store.OutboxGate, eventID)
 	}
 	if err != nil {
 		return deny("conduit: critical tier, and the approval request could not be filed: " + s.text(err.Error(), 300) + ". It was not run.")
+	}
+	if c.Boundary != gateway.BoundaryHarness {
+		run, err = s.awaitDecision(ctx, run.ID, HookQuickWait, nil)
+		apr, _ := s.store.GateApproval(run.ID)
+		switch {
+		case err == nil && run.State == store.StateApproved:
+			// Conduit boundary: run the approved run in its sandbox, as recorded.
+			return gateway.Reply{Decision: hooks.DecisionAllow, Rewrite: gateway.AwaitRewrite(spec, run.ID)},
+				fmt.Sprintf("conduit: the owner approved this critical command (Gatecrasher %s, run %s); it runs confined in the %s sandbox.", apr, run.ID, run.Sandbox)
+		case errors.Is(err, ErrDenied):
+			return deny("conduit: the owner denied this command (Gatecrasher " + apr + "). It was not run; do not retry variants of it.")
+		case errors.Is(err, ErrStillPending):
+			return deny("conduit: sent to the owner for approval (Gatecrasher " + apr + ", run " + run.ID + "). It has not run. Decide it in Gatecrasher, then run exactly the same command again: it runs once approved.")
+		case errors.Is(err, ErrExpired):
+			return deny("conduit: the approval window closed without a decision (Gatecrasher " + apr + "). It was not run.")
+		}
+		return deny(unreachableWhy(err))
 	}
 	// Never block the harness: a hook that waits looks hung, and Codex cancels the call
 	// (seen in the close-out trial). File or look up the approval, answer at once, and
@@ -329,7 +380,16 @@ func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eve
 	case errors.Is(err, ErrExpired):
 		return deny("conduit: the approval window closed without a decision (Gatecrasher " + apr + "). It was not run.")
 	}
-	return deny("conduit: critical tier, and the approval could not be completed: " + s.text(fmt.Sprint(err), 300) + ". It was not run.")
+	return deny(unreachableWhy(err))
+}
+
+// unreachableWhy is the refusal of a critical command whose approval could not be
+// filed or read, naming the offline rule when Gatecrasher was out of reach.
+func unreachableWhy(err error) string {
+	if err != nil && (isUnreachable(err) || errors.Is(err, context.DeadlineExceeded)) {
+		return "conduit: critical tier, and Gatecrasher on the hub cannot be reached right now, so it was not run. While the hub is unreachable, critical commands are refused; ground commands run and elevated ones run in the sandbox. Try again once the hub is reachable."
+	}
+	return "conduit: critical tier, and the approval could not be completed: " + fmt.Sprint(err) + ". It was not run."
 }
 
 // gatePost records a post-tool outcome on the call's gate event and settles a
@@ -339,6 +399,17 @@ func (s *Service) gatePost(c *gateway.Call) (*GateResult, error) {
 		return &GateResult{}, nil
 	}
 	o := *c.Outcome
+	if c.Harness == gateway.Codex && o.Unknown && !o.Failed {
+		// Codex reports output only; its transcript has the exit status. It is written
+		// as the call completes, so look again for a moment if it is not there yet.
+		for range 4 {
+			if n, ok := gateway.CodexExit(c.TranscriptPath, c.ToolUseID); ok {
+				o.ExitCode, o.Unknown, o.Failed = &n, false, n != 0
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
 	o.Error = s.text(o.Error, 80)
 	b, _ := json.Marshal(o)
 	e, err := s.store.SetGateOutcome(c.Harness, c.SessionID, c.ToolUseID, string(b))
@@ -348,6 +419,7 @@ func (s *Service) gatePost(c *gateway.Call) (*GateResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.enqueue(store.OutboxGate, e.ID)
 	s.confirmCreated(c, e, o)
 	if e.RunID != "" {
 		if run, gerr := s.store.GetRun(e.RunID); gerr == nil && run.State == store.StateDelegated {
@@ -384,7 +456,7 @@ func (s *Service) recordGate(c *gateway.Call, r *GateResult) error {
 		ID: r.EventID, At: time.Now(), Harness: c.Harness, Session: c.SessionID, Agent: c.Agent, Tool: c.ToolName, Cwd: c.Dir,
 		Command: s.text(r.Command, 4000), Tools: j(tools), Registry: j(d.Views), Unknown: j(unknown),
 		Effect: string(d.Effect), Tier: string(d.Tier), Action: string(d.Action), Sandbox: sbx, Reasons: j(redactAll(s, d.Reasons)),
-		ToolUse: c.ToolUseID, Seat: c.Seat, Role: c.Role, Segments: j(d.Segments), PreAbsent: j(orEmpty(r.preAbsent)),
+		ToolUse: c.ToolUseID, Seat: c.Seat, Role: c.Role, Segments: j(d.Segments), PreAbsent: j(orEmpty(r.preAbsent)), AgentLabel: c.AgentLabel,
 	})
 }
 
@@ -501,8 +573,9 @@ func (s *Service) awaitDecision(ctx context.Context, idFrag string, wait time.Du
 		// reuse
 	} else {
 		_, gd := s.GateCheck(run.Command)
+		reasons := approvalReasons(run, gd.Reasons)
 		req, err = g.Gate.Build(gatecrasher.Request{RunID: run.ID, Command: s.text(run.Command, 2000), Cwd: run.Cwd, Effect: run.Effect,
-			Tools: gd.Tools, Reasons: redactAll(s, gd.Reasons), Principal: run.Principal, Session: run.Session, TTL: s.approvalTTL,
+			Tools: gd.Tools, Reasons: redactAll(s, reasons), Principal: run.Principal, Session: run.Session, TTL: s.approvalTTL,
 			Context: s.requestContext(run)}, run.CreatedAt)
 		if err != nil {
 			return run, err
@@ -565,4 +638,30 @@ func (s *Service) awaitDecision(ctx context.Context, idFrag string, wait time.Du
 		}
 		return s.store.GetRun(run.ID)
 	}
+}
+
+// approvalReasons is what an approval card says: a test label when the caller sets one
+// (CONDUIT_REQUEST_LABEL), a sandbox escalation's refusals and what the re-run allows,
+// the sandbox the approved run will use, then the gateway's reasons.
+func approvalReasons(run *store.Run, gw []string) []string {
+	var out []string
+	if label := strings.TrimSpace(os.Getenv("CONDUIT_REQUEST_LABEL")); label != "" {
+		out = append(out, label)
+	}
+	var stored []struct {
+		Rule string `json:"rule"`
+		Why  string `json:"why"`
+	}
+	_ = json.Unmarshal([]byte(run.PolicyReasons), &stored)
+	for _, r := range stored {
+		if r.Rule == "sandbox-escalation" {
+			out = append(out, r.Why)
+		}
+	}
+	sbx := run.Sandbox
+	if sbx == "" {
+		sbx = "none (unconfined)"
+	}
+	out = append(out, "once approved it runs in the sandbox: "+sbx)
+	return append(out, gw...)
 }

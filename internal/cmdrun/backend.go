@@ -71,7 +71,7 @@ func readPaths() []string {
 // cacheEnv points the toolchains at the writable sandbox cache. The Go module cache
 // is filled from the host's (read-only) download cache before the network, so builds
 // work offline in a no-network profile.
-func cacheEnv(env []string) ([]string, string) {
+func cacheEnv(env []string, profile string) ([]string, string) {
 	dir := sandboxConfig().CacheDir
 	if dir == "" {
 		return env, ""
@@ -87,6 +87,9 @@ func cacheEnv(env []string) ([]string, string) {
 		"GOTOOLCHAIN":      "local",
 		"npm_config_cache": filepath.Join(dir, "npm"),
 		"XDG_CACHE_HOME":   filepath.Join(dir, "xdg"),
+	}
+	if profile == SandboxDev || profile == SandboxDevKeychain {
+		delete(set, "GOTOOLCHAIN") // the dev profile reaches the Go proxy, so a go.mod toolchain line can download
 	}
 	if !hasEnv(env, "GOPROXY") {
 		set["GOPROXY"] = "file://" + filepath.Join(home, "go/pkg/mod/cache/download") + ",https://proxy.golang.org,direct"
@@ -115,6 +118,10 @@ var DefaultNetworkAllow = []string{
 	"github.com", "*.github.com", "*.githubusercontent.com", "proxy.golang.org", "sum.golang.org", "storage.googleapis.com",
 	"registry.npmjs.org", "*.npmjs.org", "pypi.org", "files.pythonhosted.org", "crates.io", "*.crates.io", "static.rust-lang.org",
 }
+
+// DevNetworkExtra are the toolchain hosts the dev profile adds to the allowlist: Go
+// toolchain and module downloads, Node and Yarn.
+var DevNetworkExtra = []string{"golang.org", "*.golang.org", "go.dev", "dl.google.com", "nodejs.org", "registry.yarnpkg.com", "*.yarnpkg.com", "*.pythonhosted.org"}
 
 // ConfigureSandbox sets the backend for this process. An unknown backend is an error.
 func ConfigureSandbox(c SandboxConfig) error {
@@ -154,8 +161,9 @@ func sandboxConfig() SandboxConfig {
 type SRTConfig struct {
 	EnableWeakerNetworkIsolation bool `json:"enableWeakerNetworkIsolation,omitempty"`
 	Network                      struct {
-		AllowedDomains []string `json:"allowedDomains"`
-		DeniedDomains  []string `json:"deniedDomains"`
+		AllowedDomains    []string `json:"allowedDomains"`
+		DeniedDomains     []string `json:"deniedDomains"`
+		AllowLocalBinding bool     `json:"allowLocalBinding,omitempty"`
 	} `json:"network"`
 	Filesystem struct {
 		DenyRead   []string `json:"denyRead"`
@@ -197,6 +205,27 @@ func SRTSettings(name, workspace, scratch string, protect, netAllow []string) (S
 			s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, c)
 		}
 		s.Network.AllowedDomains = append([]string{}, netAllow...)
+	case SandboxDev, SandboxDevKeychain:
+		s.Filesystem.AllowWrite = []string{workspace, scratch}
+		if c := sandboxConfig().CacheDir; c != "" {
+			s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, c)
+		}
+		s.Network.AllowedDomains = append(append([]string{}, netAllow...), DevNetworkExtra...)
+		s.Network.AllowLocalBinding = true
+		// Go keeps its checksum-database cache under GOPATH (not GOMODCACHE): verifying a
+		// downloaded module writes there.
+		if home, err := os.UserHomeDir(); err == nil && os.Getenv("GOPATH") == "" {
+			s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, filepath.Join(home, "go", "pkg", "sumdb"))
+		}
+		if name == SandboxDevKeychain {
+			var keep []string
+			for _, p := range s.Filesystem.DenyRead {
+				if p != "~/Library/Keychains" {
+					keep = append(keep, p)
+				}
+			}
+			s.Filesystem.DenyRead = keep
+		}
 	case SandboxProtect:
 		// The whole host, conduit's own state read-only. srt cannot allow every
 		// domain, so the network is the allowlist; writes are the home directory,
@@ -208,6 +237,11 @@ func SRTSettings(name, workspace, scratch string, protect, netAllow []string) (S
 		s.Network.AllowedDomains = append([]string{}, netAllow...)
 	default:
 		return s, fmt.Errorf("unknown sandbox profile %q", name)
+	}
+	// The shared cache lives under Conduit's data directory, which is read-denied (protect);
+	// srt's allowRead re-opens it, so toolchains can read back what they cached.
+	if c := sandboxConfig().CacheDir; c != "" && name != SandboxProtect {
+		s.Filesystem.AllowRead = append(s.Filesystem.AllowRead, c)
 	}
 	return s, nil
 }
@@ -236,7 +270,7 @@ func applySRT(cmd *exec.Cmd, name, workspace string, protect []string, tag *stri
 		cleanup()
 		return nil, err
 	}
-	set.EnableWeakerNetworkIsolation = cfg.AllowTrustd && (name == SandboxWorkspaceNet || name == SandboxProtect)
+	set.EnableWeakerNetworkIsolation = cfg.AllowTrustd && (name == SandboxWorkspaceNet || name == SandboxProtect || name == SandboxDev || name == SandboxDevKeychain)
 	b, _ := json.Marshal(set)
 	file := filepath.Join(scratch, ".srt-settings.json")
 	if err = os.WriteFile(file, b, 0o600); err != nil {
@@ -291,6 +325,9 @@ const (
 	// ViolationFSDenied is a refused file operation whose kind the error text does not
 	// say ("Operation not permitted", "Permission denied"): read or write.
 	ViolationFSDenied = "fs_denied"
+	// ViolationKeychain is a refused read of the login Keychain (srt log target under
+	// ~/Library/Keychains, or a Keychain error in the output): codesigning needs it.
+	ViolationKeychain = "keychain"
 	// ViolationOther is a refused operation that is not a file or the network (srt
 	// log: mach-lookup, process-exec, ...).
 	ViolationOther = "other"
@@ -311,9 +348,10 @@ func ClassifyDenyOperation(op string) string {
 }
 
 var (
-	reVioWrite  = regexp.MustCompile(`(?i)read-only file system`)
-	reVioDenied = regexp.MustCompile(`(?i)operation not permitted|permission denied`)
-	reVioNet    = regexp.MustCompile(`(?i)could not resolve host|temporary failure in name resolution|network is unreachable|name or service not known|nodename nor servname|dial tcp: lookup|getaddrinfo (eai_again|enotfound)|connection blocked|blocked by (the )?(sandbox|network allowlist)|proxy.*\b403\b|\b403\b.*proxy|connect tunnel failed, response 403`)
+	reVioWrite    = regexp.MustCompile(`(?i)read-only file system`)
+	reVioDenied   = regexp.MustCompile(`(?i)operation not permitted|permission denied`)
+	reVioKeychain = regexp.MustCompile(`(?i)\b0 valid identities found|errSecInternalComponent|User interaction is not allowed|could not be found in the keychain|unable to (open|read) (the )?keychain`)
+	reVioNet      = regexp.MustCompile(`(?i)could not resolve host|temporary failure in name resolution|network is unreachable|name or service not known|nodename nor servname|dial tcp: lookup|getaddrinfo (eai_again|enotfound)|connection blocked|blocked by (the )?(sandbox|network allowlist)|proxy.*\b403\b|\b403\b.*proxy|connect tunnel failed, response 403`)
 )
 
 // Violations estimates what a sandbox refused from a failed run's stderr tail: a
@@ -322,14 +360,26 @@ var (
 // are counted as fs_denied rather than guessed. On macOS with srt the kernel log
 // replaces this estimate with exact operations (logViolations).
 func Violations(r *Result) map[string]int {
-	if r == nil || r.Sandbox == "" || r.ExitCode == 0 {
+	if r == nil || r.Sandbox == "" || r.Sandbox == SandboxNone {
 		return nil
 	}
-	tail := r.Stderr
-	if len(tail) > 8192 {
-		tail = tail[len(tail)-8192:]
-	}
 	out := map[string]int{}
+	// The Keychain is the one refusal a command can survive with exit 0 (`security
+	// find-identity` lists 0 identities; a build signs ad hoc instead), so its signs are
+	// looked for in the output of every confined run.
+	if r.Sandbox != SandboxDevKeychain {
+		both := append(append([]byte{}, tailOf(r.Stdout)...), tailOf(r.Stderr)...)
+		if n := len(reVioKeychain.FindAllIndex(both, -1)); n > 0 {
+			out[ViolationKeychain] = n
+		}
+	}
+	if r.ExitCode == 0 {
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+	tail := tailOf(r.Stderr)
 	if n := len(reVioWrite.FindAllIndex(tail, -1)); n > 0 {
 		out[ViolationFSWrite] = n
 	}
@@ -343,6 +393,13 @@ func Violations(r *Result) map[string]int {
 		return nil
 	}
 	return out
+}
+
+func tailOf(b []byte) []byte {
+	if len(b) > 8192 {
+		return b[len(b)-8192:]
+	}
+	return b
 }
 
 // caTrustVars are the per-tool CA-file variables (the set srt itself uses for its

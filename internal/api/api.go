@@ -98,6 +98,9 @@ func (s *Server) routes() []route {
 		{"POST", "/api/runs/{id}/approve", service.ScopeApprove, s.approve},
 		{"POST", "/api/runs/{id}/reject", service.ScopeApprove, s.reject},
 		{"GET", "/api/runbooks", service.ScopeRead, s.runbooks},
+		// The owner's manual sessions on other machines forward their gateway records here.
+		{"POST", "/api/gateway/ingest", service.ScopeIngest, s.ingest},
+		{"GET", "/api/gateway/registry-snapshot", service.ScopeIngest, s.registrySnapshot},
 	}
 }
 
@@ -365,4 +368,30 @@ func (s *Server) reject(w http.ResponseWriter, r *http.Request, _ libauth.Princi
 
 func (s *Server) runbooks(w http.ResponseWriter, _ *http.Request, _ libauth.Principal) {
 	writeJSON(w, 200, map[string]any{"runbooks": s.svc.Runbooks()})
+}
+
+func (s *Server) ingest(w http.ResponseWriter, r *http.Request, _ libauth.Principal) {
+	var b service.ForwardBatch
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	res, err := s.svc.Ingest(b)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (s *Server) registrySnapshot(w http.ResponseWriter, _ *http.Request, _ libauth.Principal) {
+	b, err := s.svc.RegistrySnapshotBytes()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(200)
+	_, _ = w.Write(b)
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/hollis-labs/tools/conduit/internal/appdirs"
 	"github.com/hollis-labs/tools/conduit/internal/cmdrun"
@@ -45,6 +46,13 @@ func gatewayOption(g settings.Gateway, dirs appdirs.Dirs, getenv func(string) st
 			env = append(env, name+"="+v)
 		}
 	}
+	if g.Registry.MaxAge != "" {
+		registry.MaxAge = settings.Duration(g.Registry.MaxAge, registry.MaxAge)
+	}
+	var fwd *service.Forwarder
+	if g.Forward.URL != "" {
+		fwd = &service.Forwarder{URL: g.Forward.URL, KeyFile: g.Forward.KeyFile, Node: g.Forward.Node, Timeout: settings.Duration(g.Forward.Timeout, 10*time.Second)}
+	}
 	return service.WithGateway(service.GatewayConfig{
 		Policy:   pol,
 		Snapshot: service.SnapshotLoader(snapFile),
@@ -53,6 +61,7 @@ func gatewayOption(g settings.Gateway, dirs appdirs.Dirs, getenv func(string) st
 		Critical: g.Critical, Wait: g.Wait(), Binary: selfBinary(), Env: env, MaxApprovals: g.MaxApprovals,
 		Registry: registry.Client{URL: g.Registry.URL, TokenFile: g.Registry.TokenFile}, SnapshotFile: snapFile,
 		Observe: g.Registry.Observe, ObserveGateway: g.Registry.ObserveGatewayFields, ObserveWindow: g.Registry.Window(),
+		Forward: fwd, QuickApprovals: g.QuickApprovals, DevProfile: g.Sandbox.DevProfile, Escalate: g.Sandbox.Escalate, GateTimeout: settings.Duration(g.Gatecrasher.Timeout, 20*time.Second),
 	}), nil
 }
 
