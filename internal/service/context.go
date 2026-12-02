@@ -154,20 +154,6 @@ func created(evs []*store.GateEvent, before time.Time, agent string, match func(
 	return nil
 }
 
-func pathCreatedBy(evs []*store.GateEvent, before time.Time, agent, path string) *CreatedBy {
-	if path == "" {
-		return nil
-	}
-	return created(evs, before, agent, func(_ *store.GateEvent, _ *cmdparse.Segment, touched []gateway.PathTouch) bool {
-		for _, t := range touched {
-			if (t.Op == gateway.OpCreate || t.Op == gateway.OpWrite) && t.Path != gateway.DynamicPath && (t.Path == path || under(path, t.Path)) {
-				return true
-			}
-		}
-		return false
-	})
-}
-
 func refCreatedBy(evs []*store.GateEvent, before time.Time, agent, name, root string) *CreatedBy {
 	if name == "" {
 		return nil
@@ -212,21 +198,21 @@ func (s *Service) requestContext(run *store.Run) map[string]any {
 		}
 	}
 	var hist []*store.GateEvent
-	var writes []*store.HarnessWrite
 	if ev != nil && s.store != nil {
 		if ev.Seat != "" {
 			hist, _ = s.store.SeatEvents(ev.Seat, at.Add(-provenanceWindow))
-			writes, _ = s.store.SeatWrites(ev.Seat, at.Add(-provenanceWindow))
 		} else {
 			hist, _ = s.store.SessionEvents(ev.Harness, ev.Session, at.Add(-provenanceWindow))
-			writes, _ = s.store.SessionWrites(ev.Harness, ev.Session, at.Add(-provenanceWindow))
 		}
 	}
+	// Paths: only confirmed creations count (CW-20261202-0029): a shell command's path that
+	// was absent at PreToolUse and present after it succeeded, or a harness write tool's
+	// create. A command line alone never proves a creation.
 	createdBy := func(path string) *CreatedBy {
-		if cb := pathCreatedBy(hist, at, rc.Agent.ID, path); cb != nil {
-			return cb
+		if ev == nil {
+			return nil
 		}
-		return writeCreatedBy(writes, at, rc.Agent.ID, path)
+		return s.createdBy(rc.Agent.ID, path, at)
 	}
 	if rc.Workspace.Worktree != "" {
 		if cb := createdBy(rc.Workspace.Worktree); cb != nil {

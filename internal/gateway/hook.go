@@ -321,6 +321,9 @@ func outcomeOf(m map[string]any) *Outcome {
 			// Codex: the command's output text only. No exit status; count sandbox refusals in
 			// it (the harness's sandbox is the boundary) and keep nothing of the text.
 			o.Unknown = true
+			if n, ok := textExitCode(s); ok {
+				o.Unknown, o.ExitCode, o.Failed = false, &n, n != 0
+			}
 			o.Violations = cmdrun.Violations(&cmdrun.Result{Sandbox: "harness", ExitCode: 1, Stderr: []byte(s)})
 			return o
 		}
@@ -351,6 +354,44 @@ func outcomeOf(m map[string]any) *Outcome {
 		}
 	}
 	return o
+}
+
+// textExitCode reads the exit status a harness prints ahead of a command's output
+// (Codex: "Exit code: 0" or "Process exited with code 0"), from the first lines only.
+func textExitCode(s string) (int, bool) {
+	if len(s) > 512 {
+		s = s[:512]
+	}
+	for i, line := range strings.Split(s, "\n") {
+		if i >= 6 {
+			break
+		}
+		line = strings.TrimSpace(line)
+		for _, pre := range []string{"Exit code:", "Process exited with code"} {
+			if rest, ok := strings.CutPrefix(line, pre); ok {
+				var n int
+				if _, err := fmt.Sscanf(strings.TrimSpace(rest), "%d", &n); err == nil {
+					return n, true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+// Output is a finished shell call's standard output as the harness reported it, ""
+// when it did not (only read to find what a lone `mktemp` created; never stored).
+func (c *Call) Output() string {
+	switch r := c.response.(type) {
+	case map[string]any: // Claude Code {stdout, stderr}
+		s, _ := r["stdout"].(string)
+		return s
+	case string: // Codex: a status header, then "Output:" and the text
+		if _, out, ok := strings.Cut(r, "Output:\n"); ok {
+			return out
+		}
+	}
+	return ""
 }
 
 // firstWords keeps an error's first few words (e.g. "Exit code 1"), enough to

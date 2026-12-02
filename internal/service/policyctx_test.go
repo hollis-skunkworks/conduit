@@ -105,7 +105,8 @@ func TestApprovalCarriesProvenanceContext(t *testing.T) {
 	if _, err := s.Gate(context.Background(), call("touch notes.tmp", "u1")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Gate(context.Background(), codexCall(t, "PostToolUse", "touch notes.tmp", dir, "u1", map[string]any{"tool_response": "ok"})); err != nil {
+	_ = os.WriteFile(filepath.Join(dir, "notes.tmp"), nil, 0o600) // what the touch did
+	if _, err := s.Gate(context.Background(), codexCall(t, "PostToolUse", "touch notes.tmp", dir, "u1", map[string]any{"tool_response": "Exit code: 0\nWall time: 0 seconds\nOutput:\n"})); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Gate(context.Background(), call("rm notes.tmp other.tmp", "u2")); err != nil {

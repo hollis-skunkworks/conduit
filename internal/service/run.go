@@ -463,6 +463,8 @@ func (s *Service) execute(ctx context.Context, runID string, opts ExecOpts) (*st
 		}
 	}, nil)
 
+	prov := s.startRunProvenance(run)
+	var lastOut []byte
 	idempotent := cmdparse.Effect(run.Effect) == cmdparse.EffectRead || cmdparse.Effect(run.Effect) == cmdparse.EffectNone
 	retries := 0
 	if idempotent {
@@ -485,7 +487,7 @@ func (s *Service) execute(ctx context.Context, runID string, opts ExecOpts) (*st
 		if err != nil {
 			return s.finish(run, store.StateFailed, err)
 		}
-		last = at.Class
+		last, lastOut = at.Class, res.Stdout
 		if cmdrun.Retryable(last) && retries > 0 && ctx.Err() == nil {
 			retries--
 			retryOf = n
@@ -507,6 +509,7 @@ func (s *Service) execute(ctx context.Context, runID string, opts ExecOpts) (*st
 	case last != cmdrun.ClassOK:
 		state = store.StateFailed
 	}
+	prov.finish(s, run, state == store.StateDone, lastOut)
 	return s.finish(run, state, nil)
 }
 

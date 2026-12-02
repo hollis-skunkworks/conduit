@@ -11,10 +11,19 @@ section before running the repository release script. No releases are tagged yet
 
 ### Changed
 
+- Path provenance (`created_by`) counts only confirmed creations (CW-20261202-0029): a shell command's path that was
+  absent at PreToolUse and present after the command succeeded, or a harness write tool's create. A command line alone
+  no longer proves a creation; the latest, most specific creation decides. `2>&1` is no longer read as a file named `1`,
+  and `git worktree add -b <branch> <path>` names the path, not the branch.
+
 - Gateway runtime tiers come from Registry effects and flag rules, not the review's approval tier (owner decision,
   CW-20261201-0037). Input-dependent classifications defer to Conduit's per-invocation rating.
 
 ### Added
+
+- Shell provenance: files created by redirects, `tee`, `touch`, `mkdir`, `cp`/`mv`/`install`/`ln` destinations,
+  `git clone`/`worktree add` and a lone `mktemp` are recorded per agent and run (`created_paths`), so Gatecrasher's
+  `own-*` rules can match. `conduit hook install claude` adds `PostToolUse` on `Bash` and the write-provenance hooks.
 
 - Compound lines are judged per segment: a critical statement among others is refused without an approval request,
   with a reply naming what to run separately. A per-session approval budget (`max_approvals`, default 3 per 30 minutes).

@@ -30,14 +30,17 @@ type GateEvent struct {
 	Seat     string // the seat the hook was planted for (CONDUIT_SEAT)
 	Role     string // its role (CONDUIT_ROLE)
 	Segments string // JSON per-segment evaluation
+	// PreAbsent lists (JSON) the paths the command could create that did not exist at
+	// PreToolUse; confirmed against the file system once the command succeeded.
+	PreAbsent string
 }
 
 // InsertGateEvent records a gateway decision.
 func (s *Store) InsertGateEvent(e *GateEvent) error {
-	_, err := s.exec(`INSERT INTO gate_events(id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,seat,role,segments)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.exec(`INSERT INTO gate_events(id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,seat,role,segments,pre_absent)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.ID, ts(e.At), e.Harness, e.Session, e.Agent, e.Tool, e.Cwd, e.Command, orJSON(e.Tools), orJSON(e.Registry), orJSON(e.Unknown),
-		e.Effect, e.Tier, e.Action, e.Sandbox, orJSON(e.Reasons), e.RunID, e.ToolUse, e.Seat, e.Role, orJSON(e.Segments))
+		e.Effect, e.Tier, e.Action, e.Sandbox, orJSON(e.Reasons), e.RunID, e.ToolUse, e.Seat, e.Role, orJSON(e.Segments), orJSON(e.PreAbsent))
 	return err
 }
 
@@ -47,13 +50,13 @@ func (s *Store) LinkGateEvent(id, runID string) error {
 	return err
 }
 
-const gateCols = `id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,outcome,seat,role,segments`
+const gateCols = `id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,outcome,seat,role,segments,pre_absent`
 
 func scanGate(sc interface{ Scan(...any) error }) (*GateEvent, error) {
 	var e GateEvent
 	var at string
 	if err := sc.Scan(&e.ID, &at, &e.Harness, &e.Session, &e.Agent, &e.Tool, &e.Cwd, &e.Command, &e.Tools, &e.Registry, &e.Unknown,
-		&e.Effect, &e.Tier, &e.Action, &e.Sandbox, &e.Reasons, &e.RunID, &e.ToolUse, &e.Outcome, &e.Seat, &e.Role, &e.Segments); err != nil {
+		&e.Effect, &e.Tier, &e.Action, &e.Sandbox, &e.Reasons, &e.RunID, &e.ToolUse, &e.Outcome, &e.Seat, &e.Role, &e.Segments, &e.PreAbsent); err != nil {
 		return nil, err
 	}
 	e.At = parseTS(at)

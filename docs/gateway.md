@@ -146,9 +146,11 @@ Gatecrasher ships its top-level `context` field. It is covered by the request di
     `cd`/`pushd` through a line (`cd /tmp/x && rm a` names `/tmp/x/a`); after a cd it cannot follow, relative paths are `""`.
     Any other tool that writes (python, make, npm, ...) is `false`;
   - `matched_rules` are the Registry rule ids matched on the segment (`[]` for none);
-- `created_by` `{agent, run_id, at}` is set only when Conduit's own gate-event history shows the same agent created the path
-  or ref: a write, `touch`, `mkdir`, `cp`, `git clone` or `worktree add`; a branch from `switch -c`, `checkout -b` or
-  `branch <name>`; or that the agent's own harness write tool created the file (below);
+- `created_by` `{agent, run_id, at}` on a path is set only when Conduit **saw the agent create it** (shell provenance,
+  below) or the agent's own harness write tool created it. On a branch it is set when the agent's gate events show it
+  created the branch (`switch -c`, `checkout -b`, `branch <name>`). The most specific record decides: the path itself,
+  else the nearest directory above it that has one, and of those the latest creation; it counts only if that creation
+  was the requesting agent's;
 - `evidence[]` (pointers Gatecrasher verifies itself) is empty for now.
 
 The first submit's exact request is stored with the run, so a resumed approval resubmits it unchanged.
@@ -210,10 +212,32 @@ the harness's configuration.
 
 | Harness | Where | Event / matcher | Fails closed by | `ask` |
 |---|---|---|---|---|
-| Claude Code | `settings.json` hooks (fleet: `/etc/claude-code/managed-settings.json` or `/Library/Application Support/ClaudeCode/managed-settings.json`, with `allowManagedHooksOnly`) | `PreToolUse` / `Bash` | `"onFailure": "block"`, plus exit 2 on any internal error | yes |
+| Claude Code | `settings.json` hooks (fleet: `/etc/claude-code/managed-settings.json` or `/Library/Application Support/ClaudeCode/managed-settings.json`, with `allowManagedHooksOnly`) | `PreToolUse` / `Bash`, and `PostToolUse` / `Bash` (outcomes, shell provenance; never blocks) | `"onFailure": "block"`, plus exit 2 on any internal error | yes |
 | Codex | `hooks.json` in `CODEX_HOME` (fleet: `/etc/codex`, `requirements.toml` `allow_managed_hooks_only`) | `PreToolUse` / `^(Bash\|exec_command\|shell\|local_shell)$` | exit 2 on any internal error. Codex itself fails open on a hook crash or timeout | no: a critical command is rewritten to wait for Gatecrasher, or denied |
 | Gemini CLI | `settings.json` (fleet: `/etc/gemini-cli/settings.json`) | `BeforeTool` / `run_shell_command` | exit 2 | no |
 | Antigravity (`agy`) | `.agents/hooks.json` in the working directory (git or not), or `~/.gemini/config/` | `PreToolUse` and `PostToolUse` / `run_command` | natively: verified live, a hook crash, invalid JSON, exit 2 or timeout all block the call | yes, but not used |
+
+**Shell provenance (CW-20261202-0029).** Files a shell command creates are recorded as created by the agent and run,
+so Gatecrasher's `own-*` rules can match. Conduit is conservative:
+
+- **What it looks at:** output redirect targets (`>`, `>>`, `&>`), `tee`, `touch`, `mkdir` (with `-p`, the missing
+  parents too), the destinations of `cp`, `mv`, `install` (`-d`: every operand) and `ln`, `git clone` and
+  `git worktree add`, and the path a lone `mktemp` printed. Paths known only at run time (`$VAR`, globs, an unfollowed
+  `cd`) are never claimed.
+- **Before:** at PreToolUse the hook records which of those paths do not exist (`gate_events.pre_absent`). A path that
+  exists then is never claimed, even if the command overwrites or appends to it.
+- **After:** the paths that exist once the command **succeeded** are recorded (`created_paths`), when the post-tool
+  event arrives (Claude Code `PostToolUse` on `Bash`, Codex `PostToolUse` with an `Exit code:` line, Antigravity
+  `PostToolUse` on `run_command`) and when a `conduit run` that came from a gate event finishes with exit 0.
+- **Records nothing:** a denied or split call, a failed or interrupted call, a call whose harness reported no exit status,
+  a sandbox refusal, and a write a sandbox kept away from the host (a private `/tmp`).
+- **`mktemp`:** only when the whole line is one `mktemp` and its output was captured (the Claude Code `stdout`, the Codex
+  `Output:` text, a `conduit run`), and the printed path exists and was modified within 5 seconds. `d=$(mktemp -d)` is
+  not captured; a later `touch "$d/x"` is dynamic too, so such files stay unknown.
+- **Sandbox write log:** neither bwrap nor srt reports the writes it allowed (srt logs only refusals), so there is none
+  to read. If a backend gains one, it would feed the same table.
+- **Limits:** a path another process creates between PreToolUse and PostToolUse is credited to the command. A directory
+  the agent created covers what is inside it.
 
 **Write provenance (post-tool, never blocks).** `conduit hook <harness> --writes` on the harness's own file-writing tools
 records which agent created, changed or deleted which file, so `created_by` covers files an agent wrote without a shell
