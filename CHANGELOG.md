@@ -21,6 +21,10 @@ section before running the repository release script. No releases are tagged yet
 
 ### Added
 
+- The approval round trip (CW-20261202-0029): a quick-approval hook waits `approval_hold` for the decision, answers
+  APPROVAL PENDING with how to go on, and an identical re-run by the same agent (any session) redeems the approved run
+  once. `conduit sync` settles decided approvals.
+
 - Manual dev sessions (CW-20261202-0029): `sandbox.dev_profile` confines elevated commands in `dev` (registries, Go
   toolchain downloads, localhost bind) and makes Keychain/codesigning commands critical, approved into `dev-keychain`.
   `sandbox.escalate` turns a sandbox refusal into a Gatecrasher approval to re-run with the narrowest wider profile;

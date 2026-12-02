@@ -29,7 +29,8 @@ import (
 //	      owner_sub: ""          # the owner's registry id; critical decisions must carry it
 //	      accept_policies: []    # live policy rules whose decisions stand in for the owner's (empty: none)
 //	      timeout: 20s           # each exchange a hook makes; an unreachable Gatecrasher refuses the command
-//	    quick_approvals: false   # never hold a critical call: file the approval, refuse with its id, run on a re-run once decided
+//	    quick_approvals: false   # never hold a critical call long: file the approval, refuse with its id, run on a re-run once decided
+//	    approval_hold: 2s        # with quick_approvals: how long the hook waits for the decision inside the call (Codex: always 2s)
 //	    forward:                 # another machine's hooks (the owner's manual sessions) send their records to the hub
 //	      url: ""                # https://conduit.example (the Conduit that keeps the records)
 //	      key_file: ""           # a Conduit API key with conduit.ingest (0600)
@@ -53,8 +54,10 @@ type Gateway struct {
 	Gatecrasher  GatewayGate    `json:"gatecrasher"`
 	Sandbox      GatewaySandbox `json:"sandbox"`
 	// QuickApprovals never holds a critical call for the owner's decision (see service.GatewayConfig).
-	QuickApprovals bool           `json:"quick_approvals"`
-	Forward        GatewayForward `json:"forward"`
+	QuickApprovals bool `json:"quick_approvals"`
+	// ApprovalHold is how long a quick-approval hook waits for the decision inside the call (default 2s).
+	ApprovalHold string         `json:"approval_hold"`
+	Forward      GatewayForward `json:"forward"`
 }
 
 // GatewayForward sends this machine's gateway records to another Conduit.
@@ -151,7 +154,7 @@ func parseGateway(raw any) (Gateway, error) {
 			return g, fmt.Errorf("conduit.gateway.approval_wait: %w", err)
 		}
 	}
-	for name, v := range map[string]string{"registry.max_age": g.Registry.MaxAge, "gatecrasher.timeout": g.Gatecrasher.Timeout, "forward.timeout": g.Forward.Timeout} {
+	for name, v := range map[string]string{"registry.max_age": g.Registry.MaxAge, "approval_hold": g.ApprovalHold, "gatecrasher.timeout": g.Gatecrasher.Timeout, "forward.timeout": g.Forward.Timeout} {
 		if v != "" {
 			if d, err := time.ParseDuration(v); err != nil || d <= 0 {
 				return g, fmt.Errorf("conduit.gateway.%s: a positive duration, got %q", name, v)
