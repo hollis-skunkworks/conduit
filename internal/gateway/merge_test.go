@@ -13,19 +13,19 @@ func TestMergeFileKeepsTheOwnersHooks(t *testing.T) {
 	f := filepath.Join(dir, "settings.json")
 	orig := `{"model":"opus","hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"python3 pulse.py claude","timeout":5}]}],
 "PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"report-nudge.sh"}]}]}}`
-	_ = os.WriteFile(f, []byte(orig), 0o644)
+	_ = os.WriteFile(f, []byte(orig), 0o644) //nolint:gosec // the mode a settings file may have; merge must keep it
 	o := InstallOptions{Binary: "/u/.local/bin/conduit", Env: []string{"CONDUIT_SEAT=manual/x"}}
 	changed, saved, err := MergeFile(f, ClaudeCode, o, false, filepath.Join(dir, "bak"))
 	if err != nil || !changed || saved == "" {
 		t.Fatalf("merge %v %v %q", changed, err, saved)
 	}
-	if b, _ := os.ReadFile(saved); string(b) != orig {
+	if b, _ := os.ReadFile(saved); string(b) != orig { //nolint:gosec // test file
 		t.Errorf("backup differs")
 	}
 	if fi, _ := os.Stat(f); fi.Mode().Perm() != 0o644 {
 		t.Errorf("mode %v", fi.Mode())
 	}
-	b, _ := os.ReadFile(f)
+	b, _ := os.ReadFile(f) //nolint:gosec // test file
 	s := string(b)
 	for _, want := range []string{"pulse.py", "report-nudge.sh", `"model": "opus"`, "conduit hook claude", "--writes", "onFailure"} {
 		if !strings.Contains(s, want) {
@@ -39,7 +39,7 @@ func TestMergeFileKeepsTheOwnersHooks(t *testing.T) {
 		t.Fatalf("unmerge %v %v", changed, err)
 	}
 	var a, z any
-	b, _ = os.ReadFile(f)
+	b, _ = os.ReadFile(f) //nolint:gosec // test file
 	_ = json.Unmarshal(b, &a)
 	_ = json.Unmarshal([]byte(orig), &z)
 	ab, _ := json.Marshal(a)
@@ -54,7 +54,7 @@ func TestMergeAntigravity(t *testing.T) {
 	if _, _, err := MergeFile(f, Antigravity, InstallOptions{Binary: "/c"}, false, ""); err != nil {
 		t.Fatal(err)
 	}
-	b, _ := os.ReadFile(f)
+	b, _ := os.ReadFile(f) //nolint:gosec // test file
 	var m map[string]map[string][]any
 	_ = json.Unmarshal(b, &m)
 	if len(m[AgyHookName]["PreToolUse"]) != 1 || len(m[AgyHookName]["PostToolUse"]) < 2 {

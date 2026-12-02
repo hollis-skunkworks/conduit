@@ -105,7 +105,7 @@ func MergeHooks(doc map[string]any, harness string, o InstallOptions, remove boo
 // missing file is created 0600 (merge only). It returns whether the file changed and
 // where the backup went.
 func MergeFile(path, harness string, o InstallOptions, remove bool, backupDir string) (bool, string, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) //nolint:gosec // the settings file the operator names
 	exists := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, "", err
@@ -117,7 +117,7 @@ func MergeFile(path, harness string, o InstallOptions, remove bool, backupDir st
 	if exists && len(bytes.TrimSpace(raw)) > 0 {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
-		if err := dec.Decode(&doc); err != nil {
+		if err = dec.Decode(&doc); err != nil {
 			return false, "", fmt.Errorf("%s is not a JSON object: %w", path, err)
 		}
 	}
@@ -136,27 +136,27 @@ func MergeFile(path, harness string, o InstallOptions, remove bool, backupDir st
 	saved := ""
 	mode := fs.FileMode(0o600)
 	if exists {
-		if fi, err := os.Stat(path); err == nil {
+		if fi, serr := os.Stat(path); serr == nil {
 			mode = fi.Mode().Perm()
 		}
 		if backupDir != "" {
-			if err := os.MkdirAll(backupDir, 0o700); err != nil {
+			if err = os.MkdirAll(backupDir, 0o700); err != nil {
 				return false, "", err
 			}
 			name := strings.TrimPrefix(strings.ReplaceAll(filepath.Clean(path), string(filepath.Separator), "_"), "_")
 			saved = filepath.Join(backupDir, name+"."+time.Now().UTC().Format("20060102T150405Z"))
-			if err := os.WriteFile(saved, raw, 0o600); err != nil {
+			if err = os.WriteFile(saved, raw, 0o600); err != nil { //nolint:gosec // a backup under the operator's backup directory
 				return false, "", err
 			}
 		}
-	} else if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	} else if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return false, "", err
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(out); err != nil {
+	if err = enc.Encode(out); err != nil {
 		return false, "", err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".conduit-*")

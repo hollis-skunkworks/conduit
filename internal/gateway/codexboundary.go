@@ -72,7 +72,7 @@ func CodexBoundary(raw []byte) string {
 		}
 	}
 	fullAccess := func(file string) bool {
-		b, err := os.ReadFile(file)
+		b, err := os.ReadFile(file) //nolint:gosec // Codex's own config files under CODEX_HOME
 		if err != nil {
 			return false
 		}

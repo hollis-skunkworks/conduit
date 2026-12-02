@@ -89,7 +89,7 @@ func TestForwardToAgentOS(t *testing.T) {
 	if res.Snapshot == "" {
 		t.Errorf("snapshot not pulled: %+v", res)
 	}
-	if _, err := registry.Load(localSnap); err != nil {
+	if _, err = registry.Load(localSnap); err != nil {
 		t.Errorf("pulled snapshot: %v", err)
 	}
 	// a second sync sends nothing new

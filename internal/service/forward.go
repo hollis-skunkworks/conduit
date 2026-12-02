@@ -71,9 +71,9 @@ func (f *Forwarder) do(ctx context.Context, method, path string, body any) ([]by
 	}
 	var rd io.Reader
 	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
+		b, merr := json.Marshal(body)
+		if merr != nil {
+			return nil, merr
 		}
 		rd = bytes.NewReader(b)
 	}
@@ -333,7 +333,7 @@ func (s *Service) pullSnapshot(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(g.SnapshotFile), 0o700); err != nil {
+	if err = os.MkdirAll(filepath.Dir(g.SnapshotFile), 0o700); err != nil {
 		return "", err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(g.SnapshotFile), ".registry-cli-*.json")
@@ -341,15 +341,15 @@ func (s *Service) pullSnapshot(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(b); err != nil {
+	if _, err = tmp.Write(b); err != nil {
 		_ = tmp.Close()
 		return "", err
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err = tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
 		return "", err
 	}
-	if err := tmp.Close(); err != nil {
+	if err = tmp.Close(); err != nil {
 		return "", err
 	}
 	snap, err := registry.Load(tmp.Name())
