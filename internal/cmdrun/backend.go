@@ -42,6 +42,28 @@ type SandboxConfig struct {
 	// CacheDir is a writable cache every confined command shares (GOCACHE, GOMODCACHE,
 	// npm cache, XDG cache); "" = none.
 	CacheDir string
+	// DevWrite are extra writable paths for the dev profiles (~ and $TMPDIR expand).
+	DevWrite []string
+}
+
+// DevDenyWrite are the harness settings and hook files a dev-profile command may never
+// write, even under a writable parent: they decide what the hooks are.
+var DevDenyWrite = []string{"~/.claude/settings.json", "~/.claude/settings.local.json", "~/.claude/hooks", "~/.codex/config.toml",
+	"~/.codex/hooks.json", "~/.codex/hooks", "~/.gemini/config", "~/.gemini/settings.json", "~/.gemini/antigravity-cli/settings.json",
+	"~/.config/conduit", "~/Library/LaunchAgents", "~/.ssh"}
+
+func expandPath(p, home string) string {
+	switch {
+	case p == "$TMPDIR" || strings.HasPrefix(p, "$TMPDIR/"):
+		t := os.Getenv("TMPDIR")
+		if t == "" {
+			return ""
+		}
+		return filepath.Join(t, strings.TrimPrefix(p, "$TMPDIR"))
+	case p == "~" || strings.HasPrefix(p, "~/"):
+		return filepath.Join(home, strings.TrimPrefix(p, "~"))
+	}
+	return p
 }
 
 // DefaultReadPaths are the toolchain locations made readable inside a sandbox when
@@ -216,6 +238,15 @@ func SRTSettings(name, workspace, scratch string, protect, netAllow []string) (S
 		// downloaded module writes there.
 		if home, err := os.UserHomeDir(); err == nil && os.Getenv("GOPATH") == "" {
 			s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, filepath.Join(home, "go", "pkg", "sumdb"))
+		}
+		home, _ := os.UserHomeDir()
+		for _, p := range sandboxConfig().DevWrite {
+			if p = expandPath(p, home); p != "" && filepath.IsAbs(p) {
+				s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, filepath.Clean(p))
+			}
+		}
+		for _, p := range DevDenyWrite {
+			s.Filesystem.DenyWrite = append(s.Filesystem.DenyWrite, expandPath(p, home))
 		}
 		if name == SandboxDevKeychain {
 			var keep []string

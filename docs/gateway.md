@@ -305,6 +305,8 @@ conduit:
       network_allow: [github.com, "*.github.com", "*.githubusercontent.com", proxy.golang.org, sum.golang.org, registry.npmjs.org, pypi.org, files.pythonhosted.org]
       allow_trustd: true           # Go verifies TLS only through trustd; needed for module and toolchain downloads in "dev"
       dev_profile: true            # elevated commands run in "dev"; Keychain and codesigning commands need approval
+      dev_write: [/Users/<you>/dev/workspaces, /tmp, /private/tmp, $TMPDIR, ~/.gemini/antigravity-cli/brain, ~/.claude/tmp, ~/.codex/tmp, ~/.cache, ~/.npm, ~/go/pkg, ~/Library/Caches]
+      dev_ssh_hosts: [<fleet hub>, <its tailnet IP>]   # ssh to these runs outside the sandbox; other ssh stays confined
       escalate: true               # a sandbox refusal files an approval to re-run with the narrowest wider profile
 ```
 
@@ -314,10 +316,16 @@ Worker seats keep `workspace` / `workspace-net`. With `sandbox.dev_profile`, the
 
 | Profile | Writes | Network | Also | How it is reached |
 |---|---|---|---|---|
-| `dev` | workspace, scratch, the shared Go/npm caches | the allowlist plus Go toolchain and module hosts (golang.org, go.dev, dl.google.com), Node and Yarn | **localhost socket bind**; `GOTOOLCHAIN` is not forced to `local`, so a `go.mod` toolchain line downloads | every elevated command, no approval |
+| `dev` | workspace, scratch, the shared Go/npm caches, plus `dev_write` (the owner's workspaces and repos, `/tmp` and `$TMPDIR`, harness scratch such as `~/.gemini/antigravity-cli/brain`, toolchain caches); never the harness settings and hook files, `~/.config/conduit`, LaunchAgents or `~/.ssh` | the allowlist plus Go toolchain and module hosts (golang.org, go.dev, dl.google.com), Node and Yarn | **localhost socket bind**; `GOTOOLCHAIN` is not forced to `local`, so a `go.mod` toolchain line downloads | every elevated command, no approval |
 | `dev-keychain` | as `dev` | as `dev` | the login Keychain is readable (`~/Library/Keychains`), so codesigning identities resolve | **only through the owner's approval** |
 | none | everything | everything | | only through the owner's approval |
 
+- **ssh to fleet hosts** (`dev_ssh_hosts`): a line that is ssh to a listed host, plus reads, runs outside the sandbox, because ssh
+  needs `~/.ssh` and direct connections. The remote command is still judged, so the deny floor reaches through ssh. ssh to
+  any other host stays confined, and its refusal escalates.
+- **Live sessions pick changes up at once.** Each hook call is a new `conduit` process that reads `conduit.yaml` and runs the
+  installed binary, so no session needs restarting after a config or binary change. Only the hook command lines in the harness
+  settings are read once, when a session starts.
 - **Keychain and codesigning are always approval-gated.** `codesign`, `productsign`, `pkgbuild`, `productbuild`, `notarytool`,
   `stapler`, `security` (except `verify-cert`/`cms`) and `xcrun notarytool|stapler|altool|codesign` are critical. The approval
   runs the command in `dev-keychain`. No rule or default ever selects `dev-keychain` or no sandbox.

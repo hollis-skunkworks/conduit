@@ -42,6 +42,8 @@ import (
 //	      network_allow: []      # srt domain allowlist for workspace-net and protect
 //	      allow_trustd: false    # srt: let Go binaries verify TLS through trustd (an exfiltration path; off by default)
 //	      dev_profile: false     # the owner's manual dev sessions: elevated runs in "dev"; Keychain/codesign need approval
+//	      dev_write: []          # extra writable paths for dev (~, $TMPDIR expand); harness settings and hook files stay read-only
+//	      dev_ssh_hosts: []      # ssh to these hosts runs outside the sandbox (fleet hosts); other ssh stays confined
 //	      escalate: false        # a sandbox refusal files an approval to re-run with the narrowest wider profile
 type Gateway struct {
 	PolicyFile   string          `json:"policy_file"`
@@ -107,6 +109,12 @@ type GatewaySandbox struct {
 	// bind, toolchain downloads) instead of workspace/workspace-net, and sends Keychain and
 	// codesigning commands for approval. For the owner's manual dev sessions only.
 	DevProfile bool `json:"dev_profile"`
+	// DevWrite are extra paths the dev profiles may write (~ and $TMPDIR expand): the owner's
+	// workspaces, temporary directories, harness scratch dirs, toolchain caches.
+	DevWrite []string `json:"dev_write"`
+	// DevSSHHosts are the fleet hosts an ssh command may reach from a dev session: such a
+	// line runs outside the sandbox (ssh needs ~/.ssh); ssh anywhere else stays confined.
+	DevSSHHosts []string `json:"dev_ssh_hosts"`
 	// Escalate offers an approval to re-run a command the sandbox refused, with the
 	// narrowest wider profile that would let it work.
 	Escalate bool `json:"escalate"`

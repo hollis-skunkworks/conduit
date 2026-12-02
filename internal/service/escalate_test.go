@@ -86,3 +86,20 @@ func TestEscalateSandboxFilesAnApproval(t *testing.T) {
 		t.Errorf("await: %+v", r.Decision)
 	}
 }
+
+func TestDevSSH(t *testing.T) {
+	s := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", DevProfile: true, DevSSHHosts: []string{"fleet-hub"}}))
+	for cmd, want := range map[string]string{
+		"ssh fleet-hub true": cmdrun.SandboxNone,
+		"ssh -o BatchMode=yes chrispian@fleet-hub 'ls /tmp'": cmdrun.SandboxNone,
+		"ssh other-host true":                               cmdrun.SandboxDev,
+		"ssh fleet-hub true && touch x":                      cmdrun.SandboxDev,
+	} {
+		if _, d := s.GateCheck(cmd); d.Sandbox != want {
+			t.Errorf("%q: %s %s", cmd, d.Action, d.Sandbox)
+		}
+	}
+	if _, d := s.GateCheck("ssh fleet-hub 'rm -rf /'"); d.Action != gateway.Deny {
+		t.Errorf("the floor reaches through ssh: %s", d.Action)
+	}
+}
