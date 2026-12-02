@@ -247,11 +247,11 @@ func (s *Store) SetForwardedRunState(id, state string) error {
 }
 
 // FindGatewayRuns lists the gateway runs for exactly this command and directory that
-// are still pending or approved and were created after since, newest first (any session).
+// are pending, approved or denied and were created after since, newest first (any session).
 func (s *Store) FindGatewayRuns(principal, cwd, command string, since time.Time) ([]*Run, error) {
 	rows, err := s.query(`SELECT `+runCols+` FROM runs WHERE principal=? AND cwd=? AND command=? AND policy_mode='gateway'
-		AND state IN (?,?) AND created_at>=? AND legacy=0 ORDER BY created_at DESC LIMIT 20`,
-		principal, cwd, command, StatePending, StateApproved, ts(since))
+		AND state IN (?,?,?) AND created_at>=? AND legacy=0 ORDER BY created_at DESC LIMIT 20`,
+		principal, cwd, command, StatePending, StateApproved, StateDenied, ts(since))
 	if err != nil {
 		return nil, err
 	}
