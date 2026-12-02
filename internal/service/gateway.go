@@ -205,7 +205,7 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 		// `conduit await <run>` only executes a run the owner approved, in the sandbox it
 		// was approved with; confining it again would nest sandboxes.
 		dec = gateway.Decision{Action: gateway.Allow, Tier: gateway.Ground, Effect: cmdparse.EffectExec, Verdict: "allow",
-			Reasons: []string{"allow conduit-await: runs an owner-approved gateway run in its recorded sandbox"}}
+			Reasons: []string{"allow conduit-self: conduit await runs only an owner-approved gateway run, in its recorded sandbox; show, recall, ls, pending, paths and gate only read Conduit's records"}}
 	}
 	res := &GateResult{EventID: newID(), Command: cmd, Decision: dec}
 

@@ -151,6 +151,15 @@ func (c *cmd) footer(run *store.Run, err error) {
 		return
 	}
 	n := len(run.Attempts)
+	if n == 0 && run.State == store.StateExpired {
+		when := "before it was decided"
+		if !run.ApprovedAt.IsZero() {
+			when = "after it was approved (" + run.ApprovedAt.UTC().Format("15:04:05Z") + "), before it ran"
+		}
+		fmt.Fprintf(c.err, "conduit: run %s expired: the approval window (%s) passed %s. It did not run. Run the original command again to ask again.\n",
+			run.ID, c.svc.ApprovalTTL(), when)
+		return
+	}
 	if n == 0 {
 		fmt.Fprintf(c.err, "conduit: run %s %s\n", run.ID, run.State)
 		return

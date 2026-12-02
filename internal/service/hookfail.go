@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hollis-labs/tools/conduit/internal/gateway"
 	"github.com/hollis-labs/tools/conduit/internal/store"
 )
 
@@ -85,7 +86,11 @@ func (s *Service) ImportHookFailures(hs []HookFailure) {
 		if h.Seat == "" && agent == "" {
 			agent = h.Harness
 		}
-		isNew, err := s.store.InsertHookFailure(&store.HookFailure{ID: id, At: h.At, Harness: s.text(h.Harness, 40), Seat: h.Seat,
+		harness := h.Harness
+		if c := gateway.CanonicalHarness(harness); c != "" {
+			harness = c // "claude" as typed on the hook's command line is claude-code
+		}
+		isNew, err := s.store.InsertHookFailure(&store.HookFailure{ID: id, At: h.At, Harness: s.text(harness, 40), Seat: h.Seat,
 			AgentLabel: s.text(agent, 200), Kind: kind, Class: hookClass(class), Reason: s.text(h.Reason, 200)})
 		if err == nil && isNew {
 			s.enqueue(store.OutboxHook, id)
@@ -124,6 +129,9 @@ func ReadHookFailures(path string) []HookFailure {
 func NewHookFailure(kind, harness, seat, agent, reason string) HookFailure {
 	if len(reason) > 300 {
 		reason = reason[:300]
+	}
+	if c := gateway.CanonicalHarness(harness); c != "" {
+		harness = c
 	}
 	return HookFailure{ID: "hf_" + newID(), At: time.Now().UTC(), Harness: harness, Seat: seat, AgentLabel: agent, Kind: hookKind(kind),
 		Class: ClassifyHookFailure(hookKind(kind), reason), Reason: reason}

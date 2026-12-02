@@ -313,3 +313,33 @@ func TestPendingMessagePrintsAWorkingAwaitCommand(t *testing.T) {
 		t.Errorf("printed await command %q: %+v", cmd, r.Decision)
 	}
 }
+
+func TestConduitSelfCommandsPassThrough(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	bin := filepath.Join(home, ".config/conduit/bin/conduit")
+	s := newSvc(t, WithGateway(GatewayConfig{Binary: bin}))
+	for _, cmd := range []string{
+		bin + " await 1a2-abc",
+		"$HOME/.config/conduit/bin/conduit await -wait 9m 1a2-abc",
+		"~/.config/conduit/bin/conduit show 1a2-abc",
+		"SUBSTRATE_CONFIG=$HOME/.config/conduit/conduit.yaml CONDUIT_DATA_DIR=$HOME/.local/share/conduit-gateway ${HOME}/.config/conduit/bin/conduit recall 1a2-abc",
+	} {
+		if r, _ := s.Gate(context.Background(), manualCall(t, "PreToolUse", cmd, t.TempDir(), "p", nil)); r.Decision.Action != gateway.Allow || r.Reply.Rewrite != "" {
+			t.Errorf("%q: %s", cmd, r.Decision.Action)
+		}
+	}
+	for _, cmd := range []string{
+		"$OTHER/conduit await 1a2-abc",
+		"/tmp/conduit await 1a2-abc",
+		bin + " run -c 'rm -rf x'",
+		bin + " await $RUN",
+		"FOO=1 " + bin + " await 1a2-abc",
+	} {
+		if r, _ := s.Gate(context.Background(), manualCall(t, "PreToolUse", cmd, t.TempDir(), "q", nil)); r.Decision.Action == gateway.Allow && r.Reply.Rewrite == "" {
+			t.Errorf("%q passed through", cmd)
+		}
+	}
+	if h := NewHookFailure(HookFailClosed, "claude", "", "", "x"); h.Harness != "claude-code" {
+		t.Errorf("harness %q", h.Harness)
+	}
+}

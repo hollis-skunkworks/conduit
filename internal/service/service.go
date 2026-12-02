@@ -130,3 +130,7 @@ func (s *Service) Shutdown(d time.Duration) {
 	case <-time.After(d):
 	}
 }
+
+// ApprovalTTL is how long a pending run waits for approval, and how long an approved run
+// may wait to be executed before the approval goes stale.
+func (s *Service) ApprovalTTL() time.Duration { return s.approvalTTL }
