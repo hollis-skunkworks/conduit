@@ -118,6 +118,7 @@ type ForwardEvent struct {
 	Reasons    string    `json:"reasons"`
 	RunID      string    `json:"run_id,omitempty"`
 	RunState   string    `json:"run_state,omitempty"`
+	ApprovalID string    `json:"approval_id,omitempty"`
 	ToolUse    string    `json:"tool_use_id,omitempty"`
 	Outcome    string    `json:"outcome,omitempty"`
 	Seat       string    `json:"seat"`
@@ -153,12 +154,25 @@ type ForwardCreated struct {
 	Source  string    `json:"source"`
 }
 
+// ForwardHookFailure is a hook failure on the wire.
+type ForwardHookFailure struct {
+	ID         string    `json:"id"`
+	At         time.Time `json:"at"`
+	Harness    string    `json:"harness"`
+	Seat       string    `json:"seat"`
+	AgentLabel string    `json:"agent_label,omitempty"`
+	Kind       string    `json:"kind"`
+	Class      string    `json:"class"`
+	Reason     string    `json:"reason,omitempty"`
+}
+
 // ForwardBatch is one POST /api/gateway/ingest.
 type ForwardBatch struct {
-	Node    string           `json:"node"`
-	Events  []ForwardEvent   `json:"events"`
-	Writes  []ForwardWrite   `json:"writes"`
-	Created []ForwardCreated `json:"created"`
+	Node         string               `json:"node"`
+	Events       []ForwardEvent       `json:"events"`
+	Writes       []ForwardWrite       `json:"writes"`
+	Created      []ForwardCreated     `json:"created"`
+	HookFailures []ForwardHookFailure `json:"hook_failures,omitempty"`
 }
 
 // maxBatchBytes keeps a batch under the API's 1 MiB request limit.
@@ -198,6 +212,7 @@ func (s *Service) Sync(ctx context.Context) (SyncResult, error) {
 		return res, errors.New("forwarding is not configured (conduit.gateway.forward)")
 	}
 	f := s.gw.Forward
+	s.ImportHookFailureLog()
 	s.queueRunStates(&res)
 	for range 50 { // at most 50 batches per sync
 		sent := time.Now()
@@ -212,7 +227,7 @@ func (s *Service) Sync(ctx context.Context) (SyncResult, error) {
 		if len(used) == 0 {
 			break
 		}
-		if len(batch.Events)+len(batch.Writes)+len(batch.Created) > 0 {
+		if len(batch.Events)+len(batch.Writes)+len(batch.Created)+len(batch.HookFailures) > 0 {
 			if _, err := f.do(ctx, http.MethodPost, "/api/gateway/ingest", batch); err != nil {
 				res.PushError, res.Unreachable = s.text(err.Error(), 300), isUnreachable(err)
 				break
@@ -296,6 +311,7 @@ func (s *Service) buildBatch(node string, items []store.OutboxItem) (ForwardBatc
 				if run, err := s.store.GetRun(e.RunID); err == nil {
 					fe.RunState = run.State
 				}
+				fe.ApprovalID, _ = s.store.GateApproval(e.RunID)
 			}
 			v = fe
 		case store.OutboxWrite:
@@ -306,6 +322,13 @@ func (s *Service) buildBatch(node string, items []store.OutboxItem) (ForwardBatc
 			}
 			v = ForwardWrite{ID: w.ID, At: w.At, Harness: w.Harness, Session: w.Session, Seat: w.Seat, Role: w.Role, AgentLabel: w.AgentLabel,
 				Tool: w.Tool, ToolUse: w.ToolUse, Path: w.Path, Op: w.Op}
+		case store.OutboxHook:
+			h, err := s.store.HookFailureByID(it.ID)
+			if err != nil {
+				used = append(used, it)
+				continue
+			}
+			v = ForwardHookFailure{ID: h.ID, At: h.At, Harness: h.Harness, Seat: h.Seat, AgentLabel: h.AgentLabel, Kind: h.Kind, Class: h.Class, Reason: h.Reason}
 		case store.OutboxCreated:
 			c, err := s.store.CreatedPathByID(it.ID)
 			if err != nil {
@@ -330,6 +353,8 @@ func (s *Service) buildBatch(node string, items []store.OutboxItem) (ForwardBatc
 			b.Writes = append(b.Writes, x)
 		case ForwardCreated:
 			b.Created = append(b.Created, x)
+		case ForwardHookFailure:
+			b.HookFailures = append(b.HookFailures, x)
 		}
 		used = append(used, it)
 	}
@@ -405,9 +430,10 @@ func (s *Service) RegistrySnapshotBytes() ([]byte, error) {
 
 // IngestResult counts what an ingest stored.
 type IngestResult struct {
-	Events  int `json:"events"`
-	Writes  int `json:"writes"`
-	Created int `json:"created"`
+	Events       int `json:"events"`
+	Writes       int `json:"writes"`
+	Created      int `json:"created"`
+	HookFailures int `json:"hook_failures"`
 }
 
 // Ingest stores a batch another machine forwarded. Every record must belong to a
@@ -421,7 +447,7 @@ func (s *Service) Ingest(b ForwardBatch) (IngestResult, error) {
 	if !nodeName.MatchString(b.Node) {
 		return res, fmt.Errorf("%w: node must match %s", ErrBadRequest, nodeName)
 	}
-	if n := len(b.Events) + len(b.Writes) + len(b.Created); n > maxBatchItems {
+	if n := len(b.Events) + len(b.Writes) + len(b.Created) + len(b.HookFailures); n > maxBatchItems {
 		return res, fmt.Errorf("%w: at most %d records per batch, got %d", ErrBadRequest, maxBatchItems, n)
 	}
 	manual := func(seat string) bool {
@@ -442,12 +468,17 @@ func (s *Service) Ingest(b ForwardBatch) (IngestResult, error) {
 			return res, fmt.Errorf("%w: forwarded created path %q is not from a manual seat", ErrBadRequest, c.ID)
 		}
 	}
+	for _, h := range b.HookFailures {
+		if !manual(h.Seat) || h.ID == "" {
+			return res, fmt.Errorf("%w: forwarded hook failure %q is not from a manual seat", ErrBadRequest, h.ID)
+		}
+	}
 	for _, e := range b.Events {
 		err := s.store.UpsertForwarded(&store.GateEvent{ID: e.ID, At: e.At, Harness: s.text(e.Harness, 40), Session: s.text(e.Session, 200),
 			Agent: s.text(e.Agent, 200), AgentLabel: s.text(e.AgentLabel, 200), Tool: s.text(e.Tool, 100), Cwd: s.text(e.Cwd, 4000),
 			Command: s.text(e.Command, 4000), Tools: e.Tools, Registry: e.Registry, Unknown: e.Unknown, Effect: e.Effect, Tier: e.Tier,
 			Action: e.Action, Sandbox: e.Sandbox, Reasons: e.Reasons, RunID: e.RunID, ToolUse: e.ToolUse, Outcome: e.Outcome,
-			Seat: e.Seat, Role: e.Role, Segments: e.Segments, Node: b.Node, RunState: e.RunState})
+			Seat: e.Seat, Role: e.Role, Segments: e.Segments, Node: b.Node, RunState: e.RunState, ApprovalID: e.ApprovalID})
 		if err != nil {
 			return res, err
 		}
@@ -466,6 +497,13 @@ func (s *Service) Ingest(b ForwardBatch) (IngestResult, error) {
 			return res, err
 		}
 		res.Created++
+	}
+	for _, h := range b.HookFailures {
+		if _, err := s.store.InsertHookFailure(&store.HookFailure{ID: h.ID, At: h.At, Harness: s.text(h.Harness, 40), Seat: h.Seat,
+			AgentLabel: s.text(h.AgentLabel, 200), Kind: hookKind(h.Kind), Class: hookClass(h.Class), Reason: s.text(h.Reason, 200), Node: b.Node}); err != nil {
+			return res, err
+		}
+		res.HookFailures++
 	}
 	return res, nil
 }

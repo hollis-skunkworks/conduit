@@ -111,6 +111,9 @@ type GatewayConfig struct {
 	DevProfile  bool
 	Escalate    bool
 	DevSSHHosts []string
+	// HookFailuresFile is the data directory's hook failure log (hook-failures.jsonl),
+	// imported into the hook_failures table by sync, report and the serve loop.
+	HookFailuresFile string
 }
 
 // WithGateway enables the gateway.

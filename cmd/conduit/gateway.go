@@ -61,7 +61,8 @@ func gatewayOption(g settings.Gateway, dirs appdirs.Dirs, getenv func(string) st
 		Critical: g.Critical, Wait: g.Wait(), Binary: selfBinary(), Env: env, MaxApprovals: g.MaxApprovals,
 		Registry: registry.Client{URL: g.Registry.URL, TokenFile: g.Registry.TokenFile}, SnapshotFile: snapFile,
 		Observe: g.Registry.Observe, ObserveGateway: g.Registry.ObserveGatewayFields, ObserveWindow: g.Registry.Window(),
-		Forward: fwd, QuickApprovals: g.QuickApprovals, ApprovalHold: settings.Duration(g.ApprovalHold, 0), DevProfile: g.Sandbox.DevProfile, Escalate: g.Sandbox.Escalate, DevSSHHosts: g.Sandbox.DevSSHHosts, GateTimeout: settings.Duration(g.Gatecrasher.Timeout, 20*time.Second),
+		Forward: fwd, QuickApprovals: g.QuickApprovals, ApprovalHold: settings.Duration(g.ApprovalHold, 0), DevProfile: g.Sandbox.DevProfile, Escalate: g.Sandbox.Escalate, DevSSHHosts: g.Sandbox.DevSSHHosts,
+		HookFailuresFile: filepath.Join(dirs.Data, "hook-failures.jsonl"), GateTimeout: settings.Duration(g.Gatecrasher.Timeout, 20*time.Second),
 	}), nil
 }
 

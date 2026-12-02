@@ -142,6 +142,8 @@ func (s *Service) RunRegistryLoop(ctx context.Context, logf func(string, ...any)
 		if _, err := s.RefreshRegistry(ctx); err != nil {
 			logf("conduit: registry snapshot refresh failed: %v", err)
 		}
+		// this machine's hook failures, into the table the reports and pull sources read
+		s.ImportHookFailureLog()
 	}
 	do()
 	for {

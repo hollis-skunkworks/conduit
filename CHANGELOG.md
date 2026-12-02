@@ -21,6 +21,10 @@ section before running the repository release script. No releases are tagged yet
 
 ### Added
 
+- Hook failures (fail-closed answers and record errors) become `hook_failures` rows, forwarded by `conduit sync` and
+  shown per seat in `gate-report`. Reporting views `report_gate_events`, `report_gateway_approvals` and
+  `report_hook_failures` (aggregate-safe, `updated_at` cursor kept by triggers) for pipeline pull sources.
+
 - Dev profile for manual sessions: `dev_write` (workspaces, temp, harness scratch, caches; harness settings and hook files
   stay read-only) and `dev_ssh_hosts` (ssh to fleet hosts runs outside the sandbox; the remote command is still judged).
 

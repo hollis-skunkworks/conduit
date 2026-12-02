@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -18,19 +17,15 @@ import (
 // hookFailuresFile is where `conduit hook` notes each fail-closed answer, in the data directory.
 const hookFailuresFile = "hook-failures.jsonl"
 
-const maxHookFailuresRead = 4 << 20
-
-// noteHookFailure appends a fail-closed answer to the data directory's log, best effort.
-// Only the harness, the seat and the reason are kept; never the command.
-func noteHookFailure(harness, reason string) {
+// noteHookFailure appends a hook failure to the data directory's log, best effort:
+// fail_closed when the call was blocked, record_error when an outcome or write was not
+// recorded. Only the harness, seat, agent, kind and a short reason; never the command.
+func noteHookFailure(kind, harness, reason string) {
 	dirs, err := appdirs.Resolve(os.Getenv)
 	if err != nil || dirs.Data == "" {
 		return
 	}
-	if len(reason) > 300 {
-		reason = reason[:300]
-	}
-	b, err := json.Marshal(service.HookFailure{At: time.Now().UTC(), Harness: harness, Seat: os.Getenv("CONDUIT_SEAT"), Reason: reason})
+	b, err := json.Marshal(service.NewHookFailure(kind, harness, os.Getenv("CONDUIT_SEAT"), os.Getenv("CONDUIT_AGENT"), reason))
 	if err != nil {
 		return
 	}
@@ -47,37 +42,7 @@ func readHookFailures() []service.HookFailure {
 	if err != nil {
 		return nil
 	}
-	f, err := os.Open(filepath.Join(dirs.Data, hookFailuresFile)) //nolint:gosec // fixed name in the private data directory
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = f.Close() }()
-	var out []service.HookFailure
-	sc := bufio.NewScanner(&limitReader{f: f, n: maxHookFailuresRead})
-	for sc.Scan() {
-		var h service.HookFailure
-		if json.Unmarshal(sc.Bytes(), &h) == nil {
-			out = append(out, h)
-		}
-	}
-	return out
-}
-
-type limitReader struct {
-	f *os.File
-	n int64
-}
-
-func (l *limitReader) Read(p []byte) (int, error) {
-	if l.n <= 0 {
-		return 0, fmt.Errorf("hook failure log larger than %d bytes", maxHookFailuresRead)
-	}
-	if int64(len(p)) > l.n {
-		p = p[:l.n]
-	}
-	n, err := l.f.Read(p)
-	l.n -= int64(n)
-	return n, err
+	return service.ReadHookFailures(filepath.Join(dirs.Data, hookFailuresFile))
 }
 
 // gateReport prints the gateway's traffic per seat: verdict mix, approvals sent to
@@ -104,15 +69,15 @@ func (c *cmd) gateReport(args []string) int {
 	if len(rep.Seats) == 0 {
 		fmt.Fprintln(c.out, "No gateway calls in this window.")
 	} else {
-		fmt.Fprintln(c.out, "| seat | harnesses | sessions | calls | allow | sandbox | approve | deny | split | budget hits | failed | fail-closed |")
-		fmt.Fprintln(c.out, "|---|---|---|---|---|---|---|---|---|---|---|---|")
+		fmt.Fprintln(c.out, "| seat | harnesses | sessions | calls | allow | sandbox | approve | deny | split | budget hits | failed | fail-closed | hook errors |")
+		fmt.Fprintln(c.out, "|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 		for _, r := range rep.Seats {
 			seat := r.Seat
 			if r.Manual {
 				seat += " (owner's manual sessions)"
 			}
-			fmt.Fprintf(c.out, "| %s | %s | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d |\n", seat, counts(r.Harnesses), r.Sessions, r.Calls,
-				r.Actions["allow"], r.Actions["sandbox"], r.Actions["approve"], r.Actions["deny"], r.Actions["split"], r.BudgetHits, r.Failed, r.FailClosed)
+			fmt.Fprintf(c.out, "| %s | %s | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d |\n", seat, counts(r.Harnesses), r.Sessions, r.Calls,
+				r.Actions["allow"], r.Actions["sandbox"], r.Actions["approve"], r.Actions["deny"], r.Actions["split"], r.BudgetHits, r.Failed, r.FailClosed, r.HookErrors)
 		}
 		fmt.Fprintln(c.out)
 		for _, r := range rep.Seats {
@@ -138,7 +103,7 @@ func (c *cmd) gateReport(args []string) int {
 	if len(rep.FailClosed) > 0 {
 		fmt.Fprintln(c.out, "## Fail-closed hook answers")
 		for _, f := range rep.FailClosed {
-			fmt.Fprintf(c.out, "- %s %s %s: %s\n", f.At.UTC().Format("01-02 15:04"), f.Harness, f.Seat, oneLineSafe(f.Reason, 200))
+			fmt.Fprintf(c.out, "- %s %s %s (%s): %s\n", f.At.UTC().Format("01-02 15:04"), f.Harness, f.Seat, f.Class, oneLineSafe(f.Reason, 200))
 		}
 	}
 	return ExitOK

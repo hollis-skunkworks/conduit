@@ -179,7 +179,33 @@ re-checked before it executes. Conduit's own `conduit approve` (password, termin
 
 `conduit gate-report [-since 24h] [-json]` summarizes the gateway per seat over the window: harnesses and sessions, the verdict mix (allow, sandbox, approve, deny, split), each approval sent to the owner with its run state, approval-budget hits, policy denies, calls whose outcome failed, sandbox refusals and fail-closed hook answers. It reads the gate events in Conduit's own database; commands appear redacted.
 
-A fail-closed answer (the hook blocked a call because it could not decide: bad input, a database or Registry error) is also appended to `hook-failures.jsonl` in the data directory, keeping the time, harness, seat and reason, never the command. Failures that happen before Conduit starts (the binary missing, a harness timeout killing the hook) are only visible in the harness's own log.
+**Hook failures.** `conduit hook` appends each failure to `hook-failures.jsonl` in the data directory. It keeps the time,
+harness, seat, agent, kind, class and a short reason, never the command. There are two kinds:
+- `fail_closed`: the call was blocked because the hook could not decide (bad input, a database or Registry error).
+- `record_error`: a post-tool outcome or a write could not be recorded; the call itself went on.
+
+`conduit serve` (every minute), `conduit sync` and `gate-report` import the log into the `hook_failures` table, once per
+entry. A forwarding machine sends its failures with its other records, and the report shows fail-closed answers and hook
+errors per seat. Failures that happen before Conduit starts (the binary missing, a harness timeout killing the hook) are
+only visible in the harness's own log.
+
+## Reporting views (pull sources)
+
+Three views in Conduit's database are the stable interface for reporting pulls (the shared pipeline's `sqlite` sources).
+They carry aggregate-safe columns only: no command text, no directories, no argument values, no reasons.
+
+| View | One row per | Columns |
+|---|---|---|
+| `report_gate_events` | gateway decision (local and forwarded) | `id`, `at`, `updated_at`, `node`, `seat`, `role`, `harness`, `agent`, `harness_tool`, `action`, `tier`, `effect`, `sandbox`, `tools` (JSON identities), `unknown`, `run_id`, `run_state`, `approval_id`, `outcome_failed`, `outcome_exit_code`, `outcome_unknown`, `violations` (JSON counts) |
+| `report_gateway_approvals` | approval sent to Gatecrasher (critical, Keychain, sandbox escalation) | `approval_id`, `run_id`, `gate_event_id`, `at`, `updated_at`, `node`, `seat`, `agent`, `harness`, `tier`, `effect`, `sandbox`, `run_state` |
+| `report_hook_failures` | hook failure | `id`, `at`, `updated_at`, `node`, `seat`, `agent`, `harness`, `kind`, `class` |
+
+- `at` and `updated_at` are UTC, `YYYY-MM-DDTHH:MM:SS.sssZ`, so they sort as text.
+- `updated_at` moves whenever a row's outcome, run state or approval changes. It is kept by triggers on `gate_events`,
+  `runs` and `hook_failures`.
+- To pull: use the cursor `(updated_at, id)` and upsert by `id`, or by `approval_id` for approvals.
+- Open the database read-only: `file:<data dir>/conduit.db?mode=ro`. It is in WAL mode, and Conduit and its hooks keep
+  writing to it.
 
 ## Install
 
