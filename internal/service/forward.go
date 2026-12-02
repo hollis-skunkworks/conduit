@@ -232,6 +232,20 @@ func (s *Service) Sync(ctx context.Context) (SyncResult, error) {
 		}
 		res.Sent += len(used)
 	}
+	// Approvals the owner decided since: settle their runs here, so a re-run finds them
+	// decided and the report shows the outcome.
+	if !res.Unreachable && s.gw.Gate.Configured() {
+		if runs, err := s.store.FindPendingGatewayRuns(time.Now().Add(-s.approvalTTL)); err == nil {
+			for _, r := range runs {
+				if apr, _ := s.store.GateApproval(r.ID); apr != "" {
+					actx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					_, _ = s.awaitDecision(actx, r.ID, time.Second, nil)
+					cancel()
+				}
+			}
+		}
+		s.queueRunStates(&res)
+	}
 	res.Left, _ = s.store.OutboxLen()
 	if !res.Unreachable {
 		if at, err := s.pullSnapshot(ctx); err != nil {

@@ -245,3 +245,43 @@ func (s *Store) SetForwardedRunState(id, state string) error {
 	_, err := s.exec(`UPDATE gate_events SET run_state=? WHERE id=? AND node=''`, state, id)
 	return err
 }
+
+// FindGatewayRuns lists the gateway runs for exactly this command and directory that
+// are still pending or approved and were created after since, newest first (any session).
+func (s *Store) FindGatewayRuns(principal, cwd, command string, since time.Time) ([]*Run, error) {
+	rows, err := s.query(`SELECT `+runCols+` FROM runs WHERE principal=? AND cwd=? AND command=? AND policy_mode='gateway'
+		AND state IN (?,?) AND created_at>=? AND legacy=0 ORDER BY created_at DESC LIMIT 20`,
+		principal, cwd, command, StatePending, StateApproved, ts(since))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// FindPendingGatewayRuns lists pending gateway runs created after since, oldest first.
+func (s *Store) FindPendingGatewayRuns(since time.Time) ([]*Run, error) {
+	rows, err := s.query(`SELECT `+runCols+` FROM runs WHERE policy_mode='gateway' AND state=? AND created_at>=? AND legacy=0 ORDER BY created_at LIMIT 50`,
+		StatePending, ts(since))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

@@ -101,9 +101,12 @@ type GatewayConfig struct {
 	// refuses with the approval id; the same command run again after the decision runs.
 	// Harness-boundary seats always behave this way.
 	QuickApprovals bool
-	// GateTimeout bounds each Gatecrasher exchange a hook makes (default 20s): an
+	// GateTimeout bounds filing an approval with Gatecrasher (default 20s): an
 	// unreachable Gatecrasher refuses the critical command instead of hanging the call.
 	GateTimeout time.Duration
+	// ApprovalHold is how long a quick-approval hook waits for the owner's decision inside
+	// the call before answering "pending" (default 2s; Codex always 2s).
+	ApprovalHold time.Duration
 	// DevProfile and Escalate: see settings.GatewaySandbox (the owner's manual dev sessions).
 	DevProfile bool
 	Escalate   bool
@@ -328,14 +331,10 @@ func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eve
 	deny := func(why string) (gateway.Reply, string) {
 		return gateway.Reply{Decision: hooks.DecisionDeny, Reason: why}, ""
 	}
-	// Every Gatecrasher exchange is bounded: an unreachable hub refuses the command, it never hangs the call.
-	gt := s.gateway().GateTimeout
-	if gt <= 0 {
-		gt = 20 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, gt)
-	defer cancel()
-	run, err := s.store.FindGatewayRun(s.principalOf(ctx), c.SessionID, c.Dir, cmd, time.Now().Add(-s.approvalTTL))
+	g := s.gateway()
+	// Redeem an approval this agent already has for exactly this command in this directory
+	// (any of its sessions); otherwise file one.
+	run, err := s.findAgentRun(ctx, c, cmd)
 	if errors.Is(err, store.ErrNotFound) {
 		run, err = s.Submit(ctx, RunRequest{Command: cmd, Dir: c.Dir, Session: c.SessionID, Parent: "gate:" + eventID, Gateway: true})
 	} else if err == nil {
@@ -345,42 +344,78 @@ func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eve
 	if err != nil {
 		return deny("conduit: critical tier, and the approval request could not be filed: " + s.text(err.Error(), 300) + ". It was not run.")
 	}
-	if c.Boundary != gateway.BoundaryHarness {
-		run, err = s.awaitDecision(ctx, run.ID, HookQuickWait, nil)
-		apr, _ := s.store.GateApproval(run.ID)
-		switch {
-		case err == nil && run.State == store.StateApproved:
-			// Conduit boundary: run the approved run in its sandbox, as recorded.
-			return gateway.Reply{Decision: hooks.DecisionAllow, Rewrite: gateway.AwaitRewrite(spec, run.ID)},
-				fmt.Sprintf("conduit: the owner approved this critical command (Gatecrasher %s, run %s); it runs confined in the %s sandbox.", apr, run.ID, run.Sandbox)
-		case errors.Is(err, ErrDenied):
-			return deny("conduit: the owner denied this command (Gatecrasher " + apr + "). It was not run; do not retry variants of it.")
-		case errors.Is(err, ErrStillPending):
-			return deny("conduit: sent to the owner for approval (Gatecrasher " + apr + ", run " + run.ID + "). It has not run. Decide it in Gatecrasher, then run exactly the same command again: it runs once approved.")
-		case errors.Is(err, ErrExpired):
-			return deny("conduit: the approval window closed without a decision (Gatecrasher " + apr + "). It was not run.")
-		}
-		return deny(unreachableWhy(err))
+	// Wait for the owner inside the call for a moment (approval_hold), within the
+	// harness's hook timeout. Codex cancels a tool call that looks hung, so it only
+	// picks up a decision already made.
+	hold := g.ApprovalHold
+	if hold <= 0 || c.Harness == gateway.Codex {
+		hold = HookQuickWait
 	}
-	// Never block the harness: a hook that waits looks hung, and Codex cancels the call
-	// (seen in the close-out trial). File or look up the approval, answer at once, and
-	// let a re-run of the same command pick up the decision.
-	run, err = s.awaitDecision(ctx, run.ID, HookQuickWait, nil)
+	gt := g.GateTimeout
+	if gt <= 0 {
+		gt = 20 * time.Second
+	}
+	wctx, cancel := context.WithTimeout(ctx, hold+gt) // an unreachable Gatecrasher never hangs the call
+	defer cancel()
+	run, err = s.awaitDecision(wctx, run.ID, hold, nil)
 	apr, _ := s.store.GateApproval(run.ID)
+	sbx := run.Sandbox
+	if c.Boundary == gateway.BoundaryHarness {
+		sbx = c.Harness + "'s own"
+	} else if sbx == "" {
+		sbx = "no"
+	}
 	switch {
 	case err == nil && run.State == store.StateApproved:
+		if c.Boundary != gateway.BoundaryHarness {
+			// Conduit boundary: run the approved run in its sandbox, as recorded, once.
+			return gateway.Reply{Decision: hooks.DecisionAllow, Rewrite: gateway.AwaitRewrite(spec, run.ID)},
+				fmt.Sprintf("conduit: the owner approved this command (Gatecrasher %s, run %s); it runs once, in the %s sandbox.", apr, run.ID, sbx)
+		}
 		if moved, terr := s.store.Transition(run.ID, store.StateApproved, store.StateDelegated); terr != nil || !moved {
 			return deny("conduit: the approval could not be recorded; it was not run")
 		}
-		return gateway.Reply{Decision: hooks.DecisionAllow}, fmt.Sprintf("conduit: the owner approved this critical command (Gatecrasher %s, run %s); it runs in %s's sandbox.", apr, run.ID, c.Harness)
+		return gateway.Reply{Decision: hooks.DecisionAllow}, fmt.Sprintf("conduit: the owner approved this command (Gatecrasher %s, run %s); it runs once, in %s sandbox.", apr, run.ID, sbx)
 	case errors.Is(err, ErrDenied):
 		return deny("conduit: the owner denied this command (Gatecrasher " + apr + "). It was not run; do not retry variants of it.")
 	case errors.Is(err, ErrStillPending):
-		return deny("conduit: sent to the owner for approval (Gatecrasher " + apr + ", run " + run.ID + "). It has not run. Carry on with other work; when you need it, run exactly the same command again: it runs once the owner has approved it.")
+		return deny(pendingWhy(apr, run.ID, sbx, g.Binary))
 	case errors.Is(err, ErrExpired):
-		return deny("conduit: the approval window closed without a decision (Gatecrasher " + apr + "). It was not run.")
+		return deny("conduit: the approval window closed without a decision (Gatecrasher " + apr + "). It was not run. Running the same command again asks again.")
 	}
 	return deny(unreachableWhy(err))
+}
+
+// pendingWhy tells the agent an approval is pending and exactly how to go on, so it
+// waits for the owner instead of giving up or working around the gateway.
+func pendingWhy(apr, runID, sbx, bin string) string {
+	if bin == "" {
+		bin = "conduit"
+	}
+	return "conduit: APPROVAL PENDING. This command needs the owner's approval and has not run yet: Gatecrasher " + apr + ", run " + runID + ". " +
+		"It is not refused. To go on: once the owner approves, run exactly the same command again, with the same text in the same directory, " +
+		"and it runs once in the " + sbx + " sandbox. Or run `" + bin + " await " + runID + "` to wait for the decision (up to 9 minutes) and run it. " +
+		"Do not change the command or split it up to get around the approval. Do other work meanwhile, or tell the owner it is waiting for approval " + apr + "."
+}
+
+// findAgentRun finds this agent's pending or approved gateway run for exactly this
+// command in this directory, from any of its sessions within the approval TTL.
+func (s *Service) findAgentRun(ctx context.Context, c *gateway.Call, cmd string) (*store.Run, error) {
+	runs, err := s.store.FindGatewayRuns(s.principalOf(ctx), c.Dir, cmd, time.Now().Add(-s.approvalTTL))
+	if err != nil {
+		return nil, err
+	}
+	me := agentID(&store.GateEvent{AgentLabel: c.AgentLabel, Seat: c.Seat, Harness: c.Harness, Session: c.SessionID})
+	for _, r := range runs {
+		id, ok := strings.CutPrefix(r.Parent, "gate:")
+		if !ok {
+			continue
+		}
+		if e, gerr := s.store.GateEvent(id); gerr == nil && agentID(e) == me {
+			return r, nil
+		}
+	}
+	return nil, store.ErrNotFound
 }
 
 // unreachableWhy is the refusal of a critical command whose approval could not be
@@ -583,7 +618,13 @@ func (s *Service) awaitDecision(ctx context.Context, idFrag string, wait time.Du
 		b, _ := json.Marshal(req)
 		_ = s.store.SetGateRequest(run.ID, string(b))
 	}
-	sub, err := g.Gate.Submit(ctx, req)
+	sctx := ctx
+	if g.GateTimeout > 0 {
+		var cancel context.CancelFunc
+		sctx, cancel = context.WithTimeout(ctx, g.GateTimeout)
+		defer cancel()
+	}
+	sub, err := g.Gate.Submit(sctx, req)
 	if err != nil {
 		return run, err
 	}

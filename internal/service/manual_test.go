@@ -149,7 +149,7 @@ func TestQuickApprovals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Reply.Decision != "deny" || !strings.Contains(res.Reply.Reason, "sent to the owner") || !strings.Contains(res.Reply.Reason, "apr_") {
+	if res.Reply.Decision != "deny" || !strings.Contains(res.Reply.Reason, "APPROVAL PENDING") || !strings.Contains(res.Reply.Reason, "run exactly the same command again") || !strings.Contains(res.Reply.Reason, "apr_") {
 		t.Errorf("pending: %+v", res.Reply)
 	}
 	if time.Since(start) > 10*time.Second {
@@ -174,5 +174,30 @@ func TestQuickApprovals(t *testing.T) {
 	}
 	if time.Since(start) > 8*time.Second {
 		t.Errorf("offline took %s", time.Since(start))
+	}
+}
+
+func TestApprovedRerunIsRedeemedAcrossSessions(t *testing.T) {
+	gc, submits := fakeGate(t, approvalapi.OutcomeApproved, approvalapi.Actor{Sub: "usr_owner", Kind: approvalapi.KindHuman})
+	s := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", Gate: gc, QuickApprovals: true}))
+	dir := t.TempDir()
+	first := manualCall(t, "PreToolUse", "rm notes.tmp", dir, "r1", nil)
+	r1, _ := s.Gate(context.Background(), first)
+	// the agent comes back in another session with the identical command
+	again := manualCall(t, "PreToolUse", "rm notes.tmp", dir, "r2", nil)
+	again.SessionID = "another-session"
+	r2, _ := s.Gate(context.Background(), again)
+	if r2.Reply.Decision != "allow" || !strings.Contains(r2.Reply.Rewrite, " await ") {
+		t.Fatalf("re-run: %+v", r2.Reply)
+	}
+	if !strings.Contains(r1.Reply.Rewrite, " await ") || *submits != 1 {
+		t.Errorf("one approval for both: submits %d, first %+v", *submits, r1.Reply)
+	}
+	// another agent never redeems it
+	other := manualCall(t, "PreToolUse", "rm notes.tmp", dir, "r3", nil)
+	other.AgentLabel = "human-driven:antigravity"
+	_, _ = s.Gate(context.Background(), other)
+	if *submits != 2 {
+		t.Errorf("another agent must file its own approval: submits %d", *submits)
 	}
 }

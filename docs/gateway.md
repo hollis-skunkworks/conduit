@@ -284,7 +284,8 @@ conduit:
   blobs: local                     # run output in the data directory (the default store is not set up on a Mac)
   gateway:
     critical: approve
-    quick_approvals: true          # never hold the owner's call: file, refuse with the id, run on a re-run once decided
+    quick_approvals: true          # file the approval, wait approval_hold for the decision, else answer "pending"
+    approval_hold: 45s             # within the harness's hook timeout (600 s); Codex always 2 s
     registry:
       max_age: 24h                 # keep applying the last pulled snapshot while the hub is away
     gatecrasher:
@@ -373,6 +374,22 @@ seat. The Gatecrasher key is listed under `approvals.producers` as `conduit`.
    approvals, and `codex exec -s workspace-write` sends `bypassPermissions` too.
 6. **Forwarding:** a LaunchAgent (`~/Library/LaunchAgents/cloud.nanite.conduit-sync.plist`) runs `conduit sync -q`
    every 60 seconds. `conduit sync` by hand shows what is queued.
+
+### The approval round trip (quick approvals)
+
+1. A critical command (or a Keychain command under `dev_profile`) is filed with Gatecrasher. The hook then waits for the
+   decision inside the call for up to `approval_hold`: 45 s on the Mac; always 2 s for Codex, which cancels calls that look
+   hung. If the owner approves in that time, the call goes ahead.
+2. Otherwise the hook answers **APPROVAL PENDING**. The answer gives the approval and run ids, says the command has not
+   run, and tells the agent how to go on:
+   - re-run exactly the same command in the same directory once the owner approves; or
+   - run `conduit await <run>` to wait up to 9 minutes and then run it.
+   It also tells the agent not to change or split the command.
+3. **Redemption:** a re-run of the identical command (same text, same directory) by the same agent finds the approved run
+   and runs it once, under the approved profile. The same agent means the same `CONDUIT_AGENT`, else the same seat, else
+   the same session. This works from any of that agent's sessions, within the approval TTL. For Codex, Codex runs it in
+   its sandbox. A run that is done is never redeemed again. Another agent files its own approval.
+4. **Sync:** `conduit sync` also settles pending runs whose approvals were decided, so the report shows the outcome.
 
 ### When the hub is unreachable
 
