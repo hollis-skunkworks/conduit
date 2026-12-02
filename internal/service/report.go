@@ -13,13 +13,19 @@ import (
 // BudgetReason marks a gate event the per-session approval budget refused.
 const BudgetReason = "approval budget: the session reached its approval limit"
 
-// HookFailure is one fail-closed hook answer (the call was blocked because the
-// gateway could not decide), as `conduit hook` records it in the data directory.
+// HookFailure is one hook failure as `conduit hook` notes it in the data directory
+// (hook-failures.jsonl): a fail-closed answer (the call was blocked because the gateway
+// could not decide) or a record error (an outcome or write was not recorded). Imported
+// into the hook_failures table, forwarded like the gate records, and reported per seat.
 type HookFailure struct {
-	At      time.Time `json:"at"`
-	Harness string    `json:"harness"`
-	Seat    string    `json:"seat,omitempty"`
-	Reason  string    `json:"reason"`
+	ID         string    `json:"id,omitempty"`
+	At         time.Time `json:"at"`
+	Harness    string    `json:"harness"`
+	Seat       string    `json:"seat,omitempty"`
+	AgentLabel string    `json:"agent,omitempty"`
+	Kind       string    `json:"kind,omitempty"` // fail_closed (default) | record_error
+	Class      string    `json:"class,omitempty"`
+	Reason     string    `json:"reason"`
 }
 
 // ReportApproval is one critical command a seat sent to the owner.
@@ -50,6 +56,8 @@ type SeatReport struct {
 	Failed     int              `json:"failed"` // calls whose outcome reported a failure
 	Violations map[string]int   `json:"violations"`
 	FailClosed int              `json:"fail_closed"`
+	// HookErrors counts outcomes or writes a hook could not record (the call itself went on).
+	HookErrors int `json:"hook_errors"`
 }
 
 // GateReport summarizes the gateway per seat over [From, To).
@@ -111,7 +119,7 @@ func (s *Service) GateReport(from, to time.Time, failures []HookFailure) (*GateR
 		case string(gateway.Approve):
 			a := ReportApproval{At: e.At, Harness: e.Harness, Command: shorten(e.Command, 120), Run: e.RunID}
 			if e.RunID != "" {
-				if run, err := s.store.GetRun(e.RunID); err == nil && e.Node == "" {
+				if run, gerr := s.store.GetRun(e.RunID); gerr == nil && e.Node == "" {
 					a.State = run.State
 				} else if e.Node != "" {
 					a.State = e.RunState // forwarded: the state the machine last reported
@@ -143,13 +151,21 @@ func (s *Service) GateReport(from, to time.Time, failures []HookFailure) (*GateR
 			}
 		}
 	}
+	// The data directory's log is imported first (idempotent), so the table holds this
+	// machine's failures and the ones other machines forwarded.
+	s.ImportHookFailures(failures)
 	var kept []HookFailure
-	for _, f := range failures {
-		if f.At.Before(from) || !f.At.Before(to) {
+	rows, err := s.store.HookFailures(from, to)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range rows {
+		if h.Kind == HookRecordError {
+			seat(h.Seat).HookErrors++
 			continue
 		}
-		kept = append(kept, f)
-		seat(f.Seat).FailClosed++
+		kept = append(kept, HookFailure{ID: h.ID, At: h.At, Harness: h.Harness, Seat: h.Seat, AgentLabel: h.AgentLabel, Kind: h.Kind, Class: h.Class, Reason: h.Reason})
+		seat(h.Seat).FailClosed++
 	}
 	if kept == nil {
 		kept = []HookFailure{}

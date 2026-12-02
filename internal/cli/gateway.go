@@ -40,7 +40,7 @@ func (c *cmd) hook(args []string) int {
 	}
 	block := func(reason string) int {
 		msg, code := gateway.FailClosed(reason)
-		noteHookFailure(args[0], reason)
+		noteHookFailure(service.HookFailClosed, args[0], reason)
 		fmt.Fprintln(c.err, msg)
 		return code
 	}
@@ -67,6 +67,7 @@ func (c *cmd) hook(args []string) int {
 	if err != nil {
 		if call.IsPost() {
 			fmt.Fprintf(c.err, "conduit gateway: could not record the outcome: %v\n", err)
+			noteHookFailure(service.HookRecordError, args[0], "could not record the outcome: "+err.Error())
 			return ExitOK
 		}
 		return block(err.Error())
@@ -264,6 +265,7 @@ func (c *cmd) hookWrites(harness string) int {
 			call.Seat, call.Role, call.AgentLabel = os.Getenv("CONDUIT_SEAT"), os.Getenv("CONDUIT_ROLE"), os.Getenv("CONDUIT_AGENT")
 			if _, rerr := c.svc.RecordWrites(call); rerr != nil {
 				fmt.Fprintf(c.err, "conduit gateway: could not record the write: %v\n", rerr)
+				noteHookFailure(service.HookRecordError, harness, "could not record the write: "+rerr.Error())
 			}
 		}
 	}

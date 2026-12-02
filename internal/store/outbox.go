@@ -7,6 +7,7 @@ const (
 	OutboxGate    = "gate"
 	OutboxWrite   = "write"
 	OutboxCreated = "created"
+	OutboxHook    = "hookfail"
 )
 
 // OutboxItem is one queued record.

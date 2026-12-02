@@ -217,3 +217,80 @@ func TestDeniedRerunNeitherRunsNorAsksAgain(t *testing.T) {
 		t.Errorf("a re-run asked again: submits %d", *submits)
 	}
 }
+
+func TestHookFailuresAreForwardedAndReported(t *testing.T) {
+	server := newSvc(t, WithGateway(GatewayConfig{Binary: "/c"}))
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b ForwardBatch
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		if _, err := server.Ingest(b); err != nil {
+			w.WriteHeader(400)
+			return
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer ts.Close()
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	_ = os.WriteFile(key, []byte("k"), 0o600)
+	log := filepath.Join(dir, "hook-failures.jsonl")
+	laptop := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", HookFailuresFile: log, Forward: &Forwarder{URL: ts.URL, KeyFile: key, Node: "test-laptop"}}))
+	f1 := NewHookFailure(HookFailClosed, "claude-code", "manual/test-laptop", "human-driven:claude-code", "hook input is not a JSON object: rm -rf secret-arg")
+	f2 := NewHookFailure(HookRecordError, "codex", "manual/test-laptop", "human-driven:codex", "could not record the write: disk full")
+	var lines []byte
+	for _, f := range []HookFailure{f1, f2} {
+		b, _ := json.Marshal(f)
+		lines = append(append(lines, b...), '\n')
+	}
+	_ = os.WriteFile(log, lines, 0o600)
+	res, err := laptop.Sync(context.Background())
+	if err != nil || res.PushError != "" || res.Sent != 2 {
+		t.Fatalf("sync %+v %v", res, err)
+	}
+	if res2, _ := laptop.Sync(context.Background()); res2.Sent != 0 {
+		t.Errorf("re-imported: %d", res2.Sent)
+	}
+	rep, _ := server.GateReport(time.Now().Add(-time.Hour), time.Now().Add(time.Minute), nil)
+	if len(rep.Seats) != 1 || rep.Seats[0].FailClosed != 1 || rep.Seats[0].HookErrors != 1 {
+		t.Fatalf("report %+v", rep.Seats)
+	}
+	// the pull-source view: kind and class, never the reason
+	rows, err := server.store.ReportRows("report_hook_failures")
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("view: %v %d", err, len(rows))
+	}
+	for _, r := range rows {
+		b, _ := json.Marshal(r)
+		if strings.Contains(string(b), "secret-arg") || strings.Contains(string(b), "disk full") || r["node"] != "test-laptop" || r["updated_at"] == "" {
+			t.Errorf("row %s", b)
+		}
+	}
+}
+
+func TestReportViewsFollowUpdates(t *testing.T) {
+	s := newSvc(t, WithGateway(GatewayConfig{Binary: "/c"}))
+	dir := t.TempDir()
+	if _, err := s.Gate(context.Background(), claudeShell(t, "PreToolUse", "ls -la /secret/dir", dir, "v1", nil)); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := s.store.ReportRows("report_gate_events")
+	if len(rows) != 1 {
+		t.Fatalf("rows %d", len(rows))
+	}
+	before := rows[0]["updated_at"]
+	b, _ := json.Marshal(rows[0])
+	if strings.Contains(string(b), "/secret/dir") || strings.Contains(string(b), dir) {
+		t.Errorf("command or directory in the view: %s", b)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if _, err := s.Gate(context.Background(), claudeShell(t, "PostToolUse", "ls -la /secret/dir", dir, "v1", map[string]any{"stdout": ""})); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = s.store.ReportRows("report_gate_events")
+	if rows[0]["updated_at"] == before || rows[0]["outcome_failed"] == nil {
+		t.Errorf("the outcome did not move updated_at: %v -> %v", before, rows[0])
+	}
+	if _, err := s.store.ReportRows("report_gateway_approvals"); err != nil {
+		t.Error(err)
+	}
+}

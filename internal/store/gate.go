@@ -40,6 +40,9 @@ type GateEvent struct {
 	// RunState is the state of the event's run: as forwarded (rows with a Node), or the
 	// state this machine last forwarded (its own rows).
 	RunState string
+	// ApprovalID is the Gatecrasher approval of a forwarded event's run ("" for local rows,
+	// whose run carries it).
+	ApprovalID string
 }
 
 // InsertGateEvent records a gateway decision.
@@ -212,13 +215,13 @@ func (s *Store) UpsertForwarded(e *GateEvent) error {
 	if e.Node == "" {
 		return errors.New("a forwarded gate event needs its node")
 	}
-	_, err := s.exec(`INSERT INTO gate_events(id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,seat,role,segments,pre_absent,agent_label,outcome,node,run_state)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET outcome=excluded.outcome, run_id=excluded.run_id, run_state=excluded.run_state
+	_, err := s.exec(`INSERT INTO gate_events(id,at,harness,session,agent,tool,cwd,command,tools,registry,unknown,effect,tier,action,sandbox,reasons,run_id,tool_use_id,seat,role,segments,pre_absent,agent_label,outcome,node,run_state,approval_id)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET outcome=excluded.outcome, run_id=excluded.run_id, run_state=excluded.run_state, approval_id=excluded.approval_id
 		WHERE gate_events.node=excluded.node`,
 		e.ID, ts(e.At), e.Harness, e.Session, e.Agent, e.Tool, e.Cwd, e.Command, orJSON(e.Tools), orJSON(e.Registry), orJSON(e.Unknown),
 		e.Effect, e.Tier, e.Action, e.Sandbox, orJSON(e.Reasons), e.RunID, e.ToolUse, e.Seat, e.Role, orJSON(e.Segments), orJSON(e.PreAbsent),
-		e.AgentLabel, e.Outcome, e.Node, e.RunState)
+		e.AgentLabel, e.Outcome, e.Node, e.RunState, e.ApprovalID)
 	return err
 }
 
