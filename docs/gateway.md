@@ -227,8 +227,9 @@ so Gatecrasher's `own-*` rules can match. Conduit is conservative:
 - **Before:** at PreToolUse the hook records which of those paths do not exist (`gate_events.pre_absent`). A path that
   exists then is never claimed, even if the command overwrites or appends to it.
 - **After:** the paths that exist once the command **succeeded** are recorded (`created_paths`), when the post-tool
-  event arrives (Claude Code `PostToolUse` on `Bash`, Codex `PostToolUse` with an `Exit code:` line, Antigravity
-  `PostToolUse` on `run_command`) and when a `conduit run` that came from a gate event finishes with exit 0.
+  event arrives (Claude Code `PostToolUse` on `Bash`; Codex `PostToolUse`, whose exit status Conduit reads from the
+  session transcript the event names, because Codex 0.173 sends only the output text; Antigravity `PostToolUse` on
+  `run_command`) and when a `conduit run` that came from a gate event finishes with exit 0.
 - **Records nothing:** a denied or split call, a failed or interrupted call, a call whose harness reported no exit status,
   a sandbox refusal, and a write a sandbox kept away from the host (a private `/tmp`).
 - **`mktemp`:** only when the whole line is one `mktemp` and its output was captured (the Claude Code `stdout`, the Codex
@@ -337,7 +338,8 @@ seat. The Gatecrasher key is listed under `approvals.producers` as `conduit`.
 5. **Codex boundary:** `--boundary auto` uses Codex's own sandbox when Codex runs sandboxed (an interactive `codex`) and
    Conduit's srt sandbox when Codex runs with full access (`agent-boot`: `--dangerously-bypass-approvals-and-sandbox`, or
    `--sandbox danger-full-access` / a profile with `sandbox_mode = "danger-full-access"`). It reads the codex command
-   line above the hook.
+   line above the hook (the hook's parent process). The hook input's `permission_mode` is not used: it describes
+   approvals, and `codex exec -s workspace-write` sends `bypassPermissions` too.
 6. **Forwarding:** a LaunchAgent (`~/Library/LaunchAgents/cloud.nanite.conduit-sync.plist`) runs `conduit sync -q`
    every 60 seconds. `conduit sync` by hand shows what is queued.
 

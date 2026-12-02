@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,21 +49,21 @@ var procArgs = func(pid int) (int, string, bool) {
 }
 
 // CodexBoundary decides BoundaryAuto for one Codex hook call: "" (Conduit's sandbox)
-// when Codex runs without its sandbox, else BoundaryHarness. It reads the hook input's
-// permission mode when Codex sends one, then the command line of the codex process
-// above the hook, then a top-level sandbox_mode in CODEX_HOME/config.toml. When none of
-// these says, Codex's own default (a sandbox) is assumed.
+// when Codex runs without its sandbox, else BoundaryHarness. It reads a sandbox mode in
+// the hook input when Codex sends one, then the command line of the codex process above
+// the hook (its parent: verified with Codex 0.173), the profile file it names, then a
+// top-level sandbox_mode in CODEX_HOME/config.toml. When none of these says, Codex's own
+// default (a sandbox) is assumed. The input's permission_mode is about approvals, not the
+// sandbox (`codex exec -s workspace-write` sends bypassPermissions), so it is not used.
 func CodexBoundary(raw []byte) string {
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
-	for _, k := range []string{"sandbox_mode", "sandbox_policy", "permission_mode"} {
+	for _, k := range []string{"sandbox_mode", "sandbox_policy"} {
 		if v, ok := m[k].(string); ok && v != "" {
-			if v == "danger-full-access" || v == "bypassPermissions" {
+			if v == "danger-full-access" {
 				return ""
 			}
-			if k != "permission_mode" {
-				return BoundaryHarness
-			}
+			return BoundaryHarness
 		}
 	}
 	home := os.Getenv("CODEX_HOME")
@@ -114,4 +115,47 @@ func CodexBoundary(raw []byte) string {
 		return ""
 	}
 	return BoundaryHarness
+}
+
+// CodexExit reads a finished Codex command's exit status from the session transcript
+// the hook input names: Codex's PostToolUse carries only the output text, while its
+// rollout records the call's `item_completed` with `exit_code` (verified with Codex
+// 0.173). Only the tail of the file is read, and only that one call's status is kept.
+func CodexExit(transcript, callID string) (int, bool) {
+	if callID == "" || !strings.HasSuffix(transcript, ".jsonl") || !filepath.IsAbs(transcript) {
+		return 0, false
+	}
+	f, err := os.Open(transcript) //nolint:gosec // the harness's own transcript, named by its hook input
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = f.Close() }()
+	const tail = 1 << 20
+	if fi, serr := f.Stat(); serr == nil && fi.Size() > tail {
+		_, _ = f.Seek(fi.Size()-tail, 0)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, tail))
+	if err != nil {
+		return 0, false
+	}
+	quoted := `"` + callID + `"`
+	lines := strings.Split(string(b), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
+		if !strings.Contains(line, quoted) || !strings.Contains(line, `"exit_code"`) {
+			continue
+		}
+		var ev struct {
+			Payload struct {
+				Item struct {
+					ID       string `json:"id"`
+					ExitCode *int   `json:"exit_code"`
+				} `json:"item"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal([]byte(line), &ev) == nil && ev.Payload.Item.ID == callID && ev.Payload.Item.ExitCode != nil {
+			return *ev.Payload.Item.ExitCode, true
+		}
+	}
+	return 0, false
 }

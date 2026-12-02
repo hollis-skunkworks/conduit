@@ -64,8 +64,8 @@ func TestMergeAntigravity(t *testing.T) {
 
 func TestCodexBoundary(t *testing.T) {
 	t.Setenv("CODEX_HOME", t.TempDir())
-	if got := CodexBoundary([]byte(`{"permission_mode":"bypassPermissions"}`)); got != "" {
-		t.Errorf("bypass: %q", got)
+	if got := CodexBoundary([]byte(`{"sandbox_mode":"danger-full-access"}`)); got != "" {
+		t.Errorf("full access in the input: %q", got)
 	}
 	old := procArgs
 	defer func() { procArgs = old }()
@@ -95,5 +95,25 @@ func TestCodexBoundary(t *testing.T) {
 	}{1, "/opt/homebrew/bin/codex"}
 	if got := CodexBoundary([]byte(`{}`)); got != BoundaryHarness {
 		t.Errorf("sandboxed: %q", got)
+	}
+}
+
+func TestCodexExit(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "rollout.jsonl")
+	lines := `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-a","status":"completed","aggregated_output":"hi\n","exit_code":0}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-b","status":"failed","aggregated_output":"","exit_code":1}}}
+`
+	_ = os.WriteFile(f, []byte(lines), 0o600)
+	if n, ok := CodexExit(f, "exec-a"); !ok || n != 0 {
+		t.Errorf("exec-a: %d %v", n, ok)
+	}
+	if n, ok := CodexExit(f, "exec-b"); !ok || n != 1 {
+		t.Errorf("exec-b: %d %v", n, ok)
+	}
+	if _, ok := CodexExit(f, "exec-c"); ok {
+		t.Error("exec-c found")
+	}
+	if _, ok := CodexExit("relative.jsonl", "exec-a"); ok {
+		t.Error("relative path read")
 	}
 }

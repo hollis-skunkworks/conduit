@@ -386,6 +386,17 @@ func (s *Service) gatePost(c *gateway.Call) (*GateResult, error) {
 		return &GateResult{}, nil
 	}
 	o := *c.Outcome
+	if c.Harness == gateway.Codex && o.Unknown && !o.Failed {
+		// Codex reports output only; its transcript has the exit status. It is written
+		// as the call completes, so look again for a moment if it is not there yet.
+		for range 4 {
+			if n, ok := gateway.CodexExit(c.TranscriptPath, c.ToolUseID); ok {
+				o.ExitCode, o.Unknown, o.Failed = &n, false, n != 0
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
 	o.Error = s.text(o.Error, 80)
 	b, _ := json.Marshal(o)
 	e, err := s.store.SetGateOutcome(c.Harness, c.SessionID, c.ToolUseID, string(b))
