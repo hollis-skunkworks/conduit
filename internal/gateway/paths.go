@@ -65,7 +65,15 @@ func TouchedPaths(s *cmdparse.Segment, cwd string) []PathTouch {
 		for _, p := range pos {
 			add(p, OpMove)
 		}
-	case "cp", "install", "ln":
+	case "install":
+		if hasFlag(s, "-d", "--directory") { // install -d makes every operand a directory
+			for _, p := range pos {
+				add(p, OpCreate)
+			}
+		} else if len(pos) > 0 {
+			add(pos[len(pos)-1], OpCreate)
+		}
+	case "cp", "ln":
 		if len(pos) > 0 {
 			add(pos[len(pos)-1], OpCreate)
 		}
@@ -96,8 +104,8 @@ func TouchedPaths(s *cmdparse.Segment, cwd string) []PathTouch {
 				add(strings.TrimSuffix(filepath.Base(pos[0]), ".git"), OpCreate)
 			}
 		case "worktree":
-			if len(pos) >= 2 && pos[0] == "add" {
-				add(pos[1], OpCreate)
+			if p := worktreeAddPath(s); p != "" {
+				add(p, OpCreate)
 			}
 		}
 	}
@@ -106,6 +114,7 @@ func TouchedPaths(s *cmdparse.Segment, cwd string) []PathTouch {
 			switch {
 			case r.Dynamic:
 				out = append(out, PathTouch{Path: DynamicPath, Op: OpWrite})
+			case r.Op == ">&" && isFD(r.Target): // 2>&1: a descriptor, not a file
 			case r.Target != "/dev/null" && !strings.HasPrefix(r.Target, "/dev/std"):
 				add(r.Target, OpWrite)
 			}
@@ -185,4 +194,38 @@ func hasFlag(s *cmdparse.Segment, flags ...string) bool {
 		}
 	}
 	return false
+}
+
+// worktreeAddPath is the directory `git worktree add [-b <branch>] <path> [<commit>]`
+// creates: the first operand after "add" that is not a flag or a flag's value.
+func worktreeAddPath(s *cmdparse.Segment) string {
+	valued := map[string]bool{"-b": true, "-B": true, "--reason": true, "--orphan": true}
+	after := false
+	for i := 0; i < len(s.Argv); i++ {
+		a := s.Argv[i]
+		if !after {
+			after = a == "add" && i > 0 && s.Argv[i-1] == "worktree"
+			continue
+		}
+		switch {
+		case valued[a]:
+			i++ // skip its value
+		case strings.HasPrefix(a, "-"):
+		default:
+			return a
+		}
+	}
+	return ""
+}
+
+func isFD(t string) bool {
+	if t == "-" {
+		return true
+	}
+	for _, r := range t {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return t != ""
 }

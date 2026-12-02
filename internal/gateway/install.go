@@ -59,17 +59,33 @@ func HookConfig(harness string, o InstallOptions) (map[string]any, error) {
 	if secs <= 0 {
 		secs = 600
 	}
+	// Write provenance: the harness's own file-writing tools, post-tool, never blocking.
+	wo := o
+	wo.Boundary = ""
+	wcmd, err := HookCommand(harness, wo)
+	if err != nil {
+		return nil, err
+	}
+	wcmd += " --writes"
+	post := func(matcher, command string) map[string]any {
+		return map[string]any{"matcher": matcher, "hooks": []any{map[string]any{"type": "command", "command": command, "timeout": 30}}}
+	}
 	switch harness {
 	case ClaudeCode:
-		return map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{
-			"matcher": "Bash",
-			"hooks":   []any{map[string]any{"type": "command", "command": cmd, "timeout": secs, "onFailure": "block"}},
-		}}}}, nil
+		// PostToolUse on Bash records each call's outcome, which confirms the files a
+		// command created (shell provenance); it never blocks.
+		return map[string]any{"hooks": map[string]any{
+			"PreToolUse": []any{map[string]any{
+				"matcher": "Bash",
+				"hooks":   []any{map[string]any{"type": "command", "command": cmd, "timeout": secs, "onFailure": "block"}},
+			}},
+			"PostToolUse": []any{post("Bash", cmd), post(strings.Join(writeTools[ClaudeCode], "|"), wcmd)},
+		}}, nil
 	case Codex:
 		m := "^(" + strings.Join(shellTools[Codex], "|") + ")$"
 		return map[string]any{"hooks": map[string]any{
 			"PreToolUse":  []any{map[string]any{"matcher": m, "hooks": []any{map[string]any{"type": "command", "command": cmd, "timeout": secs}}}},
-			"PostToolUse": []any{map[string]any{"matcher": m, "hooks": []any{map[string]any{"type": "command", "command": cmd, "timeout": 30}}}},
+			"PostToolUse": []any{post(m, cmd), post("^apply_patch$", wcmd)},
 		}}, nil
 	case GeminiCLI:
 		return map[string]any{"hooks": map[string]any{"BeforeTool": []any{map[string]any{
@@ -79,10 +95,18 @@ func HookConfig(harness string, o InstallOptions) (map[string]any, error) {
 	case Antigravity:
 		return map[string]any{"conduit-gateway": map[string]any{
 			"PreToolUse":  []any{map[string]any{"matcher": "run_command", "hooks": []any{map[string]any{"type": "command", "command": cmd, "timeout": secs}}}},
-			"PostToolUse": []any{map[string]any{"matcher": "run_command", "hooks": []any{map[string]any{"type": "command", "command": cmd, "timeout": 30}}}},
+			"PostToolUse": append([]any{post("run_command", cmd)}, agyWritePosts(post, wcmd)...),
 		}}, nil
 	}
 	return nil, fmt.Errorf("unsupported harness %q", harness)
+}
+
+func agyWritePosts(post func(string, string) map[string]any, wcmd string) []any {
+	var out []any
+	for _, t := range writeTools[Antigravity] {
+		out = append(out, post(t, wcmd))
+	}
+	return out
 }
 
 // InstallSnippet renders HookConfig as indented JSON.

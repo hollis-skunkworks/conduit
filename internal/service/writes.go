@@ -25,27 +25,3 @@ func (s *Service) RecordWrites(c *gateway.Call) (int, error) {
 	}
 	return n, nil
 }
-
-// writeCreatedBy finds the agent's earliest harness write that created path (or a
-// directory above it) before a time.
-func writeCreatedBy(ws []*store.HarnessWrite, before time.Time, agent, path string) *CreatedBy {
-	if path == "" {
-		return nil
-	}
-	for _, w := range ws {
-		if !w.At.Before(before) || w.Op != gateway.WriteCreate {
-			continue
-		}
-		who := w.Seat
-		if who == "" {
-			who = w.Harness + ":" + w.Session
-		}
-		if who != agent {
-			continue
-		}
-		if w.Path == path || under(path, w.Path) {
-			return &CreatedBy{Agent: who, RunID: "write:" + w.ID, At: w.At.UTC().Format(time.RFC3339)}
-		}
-	}
-	return nil
-}

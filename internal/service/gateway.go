@@ -156,6 +156,8 @@ type GateResult struct {
 	Decision gateway.Decision
 	Reply    gateway.Reply
 	Feedback []gateway.Feedback // what went into the hook reply
+	// preAbsent are the paths the command could create that did not exist at PreToolUse.
+	preAbsent []string
 }
 
 // Gate decides a harness's pre-tool call, records it, and builds the reply.
@@ -227,6 +229,9 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 			budgetWhy = fmt.Sprintf("conduit: this session already asked for %d approvals in the last %s, the limit. The command was not run and not sent. Wait for those decisions, combine the risky steps, or ask the owner directly.", n, approvalWindow)
 			res.Decision = dec
 		}
+	}
+	if dec.Action != gateway.Deny && dec.Action != gateway.Split {
+		res.preAbsent = preAbsent(cmd, c.Dir)
 	}
 	if err := s.recordGate(c, res); err != nil {
 		return nil, fmt.Errorf("record the gateway decision: %w", err)
@@ -343,6 +348,7 @@ func (s *Service) gatePost(c *gateway.Call) (*GateResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.confirmCreated(c, e, o)
 	if e.RunID != "" {
 		if run, gerr := s.store.GetRun(e.RunID); gerr == nil && run.State == store.StateDelegated {
 			to := store.StateDone
@@ -378,8 +384,15 @@ func (s *Service) recordGate(c *gateway.Call, r *GateResult) error {
 		ID: r.EventID, At: time.Now(), Harness: c.Harness, Session: c.SessionID, Agent: c.Agent, Tool: c.ToolName, Cwd: c.Dir,
 		Command: s.text(r.Command, 4000), Tools: j(tools), Registry: j(d.Views), Unknown: j(unknown),
 		Effect: string(d.Effect), Tier: string(d.Tier), Action: string(d.Action), Sandbox: sbx, Reasons: j(redactAll(s, d.Reasons)),
-		ToolUse: c.ToolUseID, Seat: c.Seat, Role: c.Role, Segments: j(d.Segments),
+		ToolUse: c.ToolUseID, Seat: c.Seat, Role: c.Role, Segments: j(d.Segments), PreAbsent: j(orEmpty(r.preAbsent)),
 	})
+}
+
+func orEmpty(xs []string) []string {
+	if xs == nil {
+		return []string{}
+	}
+	return xs
 }
 
 func redactAll(s *Service, xs []string) []string {
