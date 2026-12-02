@@ -137,7 +137,7 @@ func Run(ctx context.Context, sp Spec) (res *Result, err error) {
 	res = &Result{ScrubbedEnv: scrubbed, Started: time.Now(), ExitCode: -1}
 	var sbxTag string // srt: the log tag of this run's sandbox denials
 	if sp.Sandbox != "" && sp.Sandbox != SandboxNone {
-		cmd.Env, _ = cacheEnv(cmd.Env)
+		cmd.Env, _ = cacheEnv(cmd.Env, sp.Sandbox)
 		ws := sp.Dir
 		if ws == "" {
 			ws, _ = os.Getwd()
@@ -211,13 +211,16 @@ func Run(ctx context.Context, sp Spec) (res *Result, err error) {
 	res.StdoutBytes, res.StderrBytes = out.total, errc.total
 	res.Truncated = out.total > int64(limit) || errc.total > int64(limit)
 	res.Violations = Violations(res)
-	if sbxTag != "" && res.ExitCode != 0 {
+	if sbxTag != "" && (res.ExitCode != 0 || res.Violations[ViolationKeychain] > 0) {
 		// srt on macOS: the kernel's deny lines for this run name each operation exactly.
 		if v, ok := logViolations(sbxTag, res.Started.Add(-time.Second)); ok {
 			// The kernel log names file operations exactly; network refusals come from srt's
 			// userland proxy and never reach it, so those stay as seen in the error output.
 			if n := res.Violations[ViolationNetwork]; n > 0 && v[ViolationNetwork] == 0 {
 				v[ViolationNetwork] = n
+			}
+			if n := res.Violations[ViolationKeychain]; n > 0 && v[ViolationKeychain] == 0 {
+				v[ViolationKeychain] = n
 			}
 			res.Violations = v
 		}

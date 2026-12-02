@@ -21,6 +21,11 @@ section before running the repository release script. No releases are tagged yet
 
 ### Added
 
+- Manual dev sessions (CW-20261202-0029): `sandbox.dev_profile` confines elevated commands in `dev` (registries, Go
+  toolchain downloads, localhost bind) and makes Keychain/codesigning commands critical, approved into `dev-keychain`.
+  `sandbox.escalate` turns a sandbox refusal into a Gatecrasher approval to re-run with the narrowest wider profile;
+  the agent is told to `conduit await <run>`, which the hook passes through. `CONDUIT_REQUEST_LABEL` labels cards.
+
 - The owner's manual sessions on another machine (CW-20261202-0029): `conduit.gateway.forward` sends gate events,
   harness writes and created paths to the hub (`POST /api/gateway/ingest`, scope `conduit.ingest`, `manual/` seats
   only) through `conduit sync`, which also pulls the Registry snapshot. Records keep their node and never feed

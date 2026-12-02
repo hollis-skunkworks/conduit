@@ -40,6 +40,8 @@ import (
 //	      srt_path: ""
 //	      network_allow: []      # srt domain allowlist for workspace-net and protect
 //	      allow_trustd: false    # srt: let Go binaries verify TLS through trustd (an exfiltration path; off by default)
+//	      dev_profile: false     # the owner's manual dev sessions: elevated runs in "dev"; Keychain/codesign need approval
+//	      escalate: false        # a sandbox refusal files an approval to re-run with the narrowest wider profile
 type Gateway struct {
 	PolicyFile   string          `json:"policy_file"`
 	Critical     string          `json:"critical"`
@@ -98,6 +100,13 @@ type GatewaySandbox struct {
 	// (default <data dir>/sandbox-cache; "none" disables).
 	ReadPaths []string `json:"read_paths"`
 	CacheDir  string   `json:"cache_dir"`
+	// DevProfile confines elevated commands in the dev profile (registries, localhost
+	// bind, toolchain downloads) instead of workspace/workspace-net, and sends Keychain and
+	// codesigning commands for approval. For the owner's manual dev sessions only.
+	DevProfile bool `json:"dev_profile"`
+	// Escalate offers an approval to re-run a command the sandbox refused, with the
+	// narrowest wider profile that would let it work.
+	Escalate bool `json:"escalate"`
 }
 
 // Wait is the approval wait (default 9m).

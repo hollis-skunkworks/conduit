@@ -146,3 +146,30 @@ func shellJoin(words []string) string {
 	}
 	return strings.Join(q, " ")
 }
+
+// IsAwait recognizes a plain `<binary> await [-wait D] [-q] <run>`, where binary is the
+// absolute path of this conduit (never a program that is merely named conduit).
+func IsAwait(p *cmdparse.Parsed, binary string) bool {
+	if p.Err != "" || len(p.Segments) != 1 || binary == "" || !path.IsAbs(binary) {
+		return false
+	}
+	s := p.Segments[0]
+	if s.Opaque || len(s.Argv) < 3 || s.Argv[0] != binary || s.Argv[1] != "await" || len(s.Wrappers) > 0 || len(s.Redirects) > 0 || len(s.Env) > 0 && !onlyConduitEnv(s.Env) {
+		return false
+	}
+	for i := 2; i < len(s.Argv); i++ {
+		if d := s.DynArg; i < len(d) && d[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func onlyConduitEnv(names []string) bool {
+	for _, n := range names {
+		if n != "SUBSTRATE_CONFIG" && n != "CONDUIT_DATA_DIR" {
+			return false
+		}
+	}
+	return true
+}

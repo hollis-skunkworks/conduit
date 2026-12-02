@@ -281,6 +281,7 @@ the Mac.
 
 ```yaml
 conduit:
+  blobs: local                     # run output in the data directory (the default store is not set up on a Mac)
   gateway:
     critical: approve
     quick_approvals: true          # never hold the owner's call: file, refuse with the id, run on a re-run once decided
@@ -301,7 +302,37 @@ conduit:
       backend: srt
       srt_path: /Users/<you>/.config/conduit/bin/srt           # wrapper: node + the pinned sandbox-runtime
       network_allow: [github.com, "*.github.com", "*.githubusercontent.com", proxy.golang.org, sum.golang.org, registry.npmjs.org, pypi.org, files.pythonhosted.org]
+      allow_trustd: true           # Go verifies TLS only through trustd; needed for module and toolchain downloads in "dev"
+      dev_profile: true            # elevated commands run in "dev"; Keychain and codesigning commands need approval
+      escalate: true               # a sandbox refusal files an approval to re-run with the narrowest wider profile
 ```
+
+### The dev profile and sandbox escalation (manual sessions only)
+
+Worker seats keep `workspace` / `workspace-net`. With `sandbox.dev_profile`, the owner's dev sessions get:
+
+| Profile | Writes | Network | Also | How it is reached |
+|---|---|---|---|---|
+| `dev` | workspace, scratch, the shared Go/npm caches | the allowlist plus Go toolchain and module hosts (golang.org, go.dev, dl.google.com), Node and Yarn | **localhost socket bind**; `GOTOOLCHAIN` is not forced to `local`, so a `go.mod` toolchain line downloads | every elevated command, no approval |
+| `dev-keychain` | as `dev` | as `dev` | the login Keychain is readable (`~/Library/Keychains`), so codesigning identities resolve | **only through the owner's approval** |
+| none | everything | everything | | only through the owner's approval |
+
+- **Keychain and codesigning are always approval-gated.** `codesign`, `productsign`, `pkgbuild`, `productbuild`, `notarytool`,
+  `stapler`, `security` (except `verify-cert`/`cms`) and `xcrun notarytool|stapler|altool|codesign` are critical. The approval
+  runs the command in `dev-keychain`. No rule or default ever selects `dev-keychain` or no sandbox.
+- **Sandbox refusals become approval requests** (`sandbox.escalate`). When a confined run fails because the sandbox refused
+  something, Conduit files a Gatecrasher approval to re-run exactly that command, in that directory, with the narrowest wider
+  profile. Keychain reads also count, even when the command exited 0, because a build would otherwise sign ad hoc.
+  - **Choosing the profile:** a Keychain refusal gets `dev-keychain`. A network refusal under `workspace` gets `dev`. Any other
+    refusal (writes outside the workspace, other hosts, system services) runs with no sandbox.
+  - **What the card shows:** the refusals, what the re-run would allow, and which sandbox it runs in.
+  - **What the agent is told:** "An approval to re-run it with … is pending with the owner: Gatecrasher apr_…, run …. To wait
+    for the decision and run it, use `conduit await <run>`."
+  - **Gating:** the hook lets that exact `conduit await` through, and it runs only an owner-approved run, in the sandbox it was
+    approved with. A denied command is never escalated, and the hard floor is re-checked before the run.
+  - **Repeats and budget:** a repeat resumes the same approval. Escalations count toward the session's approval budget, and
+    each one is recorded as a gate event (action approve).
+- `CONDUIT_REQUEST_LABEL` (in the harness environment) puts a label at the top of every approval card, for tests.
 
 On the hub: the Conduit API answers on `https://conduit.example.org` (Caddy, tailnet only, and only
 `/api/gateway/*` is routed). `POST /api/gateway/ingest` and `GET /api/gateway/registry-snapshot` need the scope
@@ -380,7 +411,12 @@ Gatecrasher producer entry and the Conduit API key).
 | `ro` | system and cwd read-only, private scratch, no network | writes only to a private scratch directory, no network |
 | `workspace` | system read-only, cwd writable, home hidden, no network | writes to cwd and scratch; credential directories unreadable; no network |
 | `workspace-net` | as workspace, plus the network (no domain filter) | as workspace, plus the `network_allow` domains only |
+| `dev` | as `workspace-net` (bwrap has no domain filter) | as workspace-net, plus the Go/Node toolchain hosts, localhost bind and Go's checksum cache (`~/go/pkg/sumdb`); no forced `GOTOOLCHAIN=local` (manual dev sessions only) |
+| `dev-keychain` | as `workspace-net` | as `dev`, with the login Keychain readable; only after the owner's approval |
 | `protect` | the whole host, Conduit's state read-only, network | home, cwd and temporary directories writable, Conduit's state not writable, `network_allow` |
+
+**The shared cache under srt.** The cache lives in Conduit's data directory, which srt profiles read-deny; Conduit
+re-opens it with srt's `allowRead`, so toolchains read back what they cached.
 
 **Toolchains and caches.** bwrap hides the home directory, so the usual toolchain locations that exist are bound
 read-only into every confined profile: `~/.local/go`, `~/.local/node`, `~/go/bin`, `~/go/pkg/mod`, `~/.cargo`, `~/.rustup`

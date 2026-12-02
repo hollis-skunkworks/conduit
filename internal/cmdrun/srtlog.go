@@ -41,6 +41,10 @@ func ParseSandboxLog(text, tag string) map[string]int {
 				n = k
 			}
 		}
+		if strings.Contains(e, "/Library/Keychains") {
+			out[ViolationKeychain] += n
+			return
+		}
 		out[ClassifyDenyOperation(m[1])] += n
 	}
 	for _, line := range strings.Split(text, "\n") {

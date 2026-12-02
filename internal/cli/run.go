@@ -92,6 +92,15 @@ func (c *cmd) finishRun(run *store.Run, err error) int {
 		return c.fail("%v", err)
 	}
 	c.footer(run, err)
+	if err == nil {
+		// A sandbox refusal is offered to the owner as an approval to re-run with a wider
+		// profile, instead of leaving the agent to give up or work around it.
+		if esc, eerr := c.svc.EscalateSandbox(c.ctx, run); eerr != nil {
+			fmt.Fprintf(c.err, "conduit: the sandbox refused this command, and asking for a wider sandbox failed: %v\n", eerr)
+		} else if esc != nil && esc.Message != "" {
+			fmt.Fprintln(c.err, esc.Message)
+		}
+	}
 	if err != nil {
 		if errors.Is(err, service.ErrStillPending) || errors.Is(err, service.ErrNoGatecrasher) {
 			fmt.Fprintf(c.err, "conduit: %v\n", err)

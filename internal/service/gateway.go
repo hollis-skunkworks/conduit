@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -103,6 +104,9 @@ type GatewayConfig struct {
 	// GateTimeout bounds each Gatecrasher exchange a hook makes (default 20s): an
 	// unreachable Gatecrasher refuses the critical command instead of hanging the call.
 	GateTimeout time.Duration
+	// DevProfile and Escalate: see settings.GatewaySandbox (the owner's manual dev sessions).
+	DevProfile bool
+	Escalate   bool
 }
 
 // WithGateway enables the gateway.
@@ -150,6 +154,9 @@ func (s *Service) GateCheck(cmd string) (*cmdparse.Parsed, gateway.Decision) {
 		views := registry.Overlay(p, snap, time.Now())
 		d := g.Policy.Decide(p)
 		out = gateway.Decide(p, d, views)
+		if g.DevProfile {
+			devProfile(p, &out)
+		}
 		return nil
 	})
 	if err != nil {
@@ -186,6 +193,12 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 		cmd = inner
 	}
 	_, dec := s.GateCheck(cmd)
+	if gateway.IsAwait(cmdparse.Parse(cmd), g.Binary) {
+		// `conduit await <run>` only executes a run the owner approved, in the sandbox it
+		// was approved with; confining it again would nest sandboxes.
+		dec = gateway.Decision{Action: gateway.Allow, Tier: gateway.Ground, Effect: cmdparse.EffectExec, Verdict: "allow",
+			Reasons: []string{"allow conduit-await: runs an owner-approved gateway run in its recorded sandbox"}}
+	}
 	res := &GateResult{EventID: newID(), Command: cmd, Decision: dec}
 
 	var advice []gateway.Advice
@@ -560,8 +573,9 @@ func (s *Service) awaitDecision(ctx context.Context, idFrag string, wait time.Du
 		// reuse
 	} else {
 		_, gd := s.GateCheck(run.Command)
+		reasons := approvalReasons(run, gd.Reasons)
 		req, err = g.Gate.Build(gatecrasher.Request{RunID: run.ID, Command: s.text(run.Command, 2000), Cwd: run.Cwd, Effect: run.Effect,
-			Tools: gd.Tools, Reasons: redactAll(s, gd.Reasons), Principal: run.Principal, Session: run.Session, TTL: s.approvalTTL,
+			Tools: gd.Tools, Reasons: redactAll(s, reasons), Principal: run.Principal, Session: run.Session, TTL: s.approvalTTL,
 			Context: s.requestContext(run)}, run.CreatedAt)
 		if err != nil {
 			return run, err
@@ -624,4 +638,30 @@ func (s *Service) awaitDecision(ctx context.Context, idFrag string, wait time.Du
 		}
 		return s.store.GetRun(run.ID)
 	}
+}
+
+// approvalReasons is what an approval card says: a test label when the caller sets one
+// (CONDUIT_REQUEST_LABEL), a sandbox escalation's refusals and what the re-run allows,
+// the sandbox the approved run will use, then the gateway's reasons.
+func approvalReasons(run *store.Run, gw []string) []string {
+	var out []string
+	if label := strings.TrimSpace(os.Getenv("CONDUIT_REQUEST_LABEL")); label != "" {
+		out = append(out, label)
+	}
+	var stored []struct {
+		Rule string `json:"rule"`
+		Why  string `json:"why"`
+	}
+	_ = json.Unmarshal([]byte(run.PolicyReasons), &stored)
+	for _, r := range stored {
+		if r.Rule == "sandbox-escalation" {
+			out = append(out, r.Why)
+		}
+	}
+	sbx := run.Sandbox
+	if sbx == "" {
+		sbx = "none (unconfined)"
+	}
+	out = append(out, "once approved it runs in the sandbox: "+sbx)
+	return append(out, gw...)
 }
