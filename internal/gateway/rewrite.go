@@ -3,6 +3,7 @@ package gateway
 import (
 	"flag"
 	"io"
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -152,22 +153,50 @@ func shellJoin(words []string) string {
 	return strings.Join(q, " ")
 }
 
-// IsAwait recognizes a plain `<binary> await [-wait D] [-q] <run>`, where binary is the
-// absolute path of this conduit (never a program that is merely named conduit).
+// conduitPassThrough are the conduit subcommands the hook lets through unconfined: await
+// only executes a run the owner approved, in the sandbox it was approved with (confining
+// it again would nest sandboxes); the others only read Conduit's own records.
+var conduitPassThrough = map[string]bool{"await": true, "show": true, "recall": true, "ls": true, "pending": true, "paths": true, "gate": true}
+
+// IsAwait recognizes a plain `<binary> await|show|recall|ls|pending|paths|gate ...` of this
+// conduit (binary is its absolute path; never a program that is merely named conduit),
+// also when the binary is written with $HOME, ${HOME} or ~ and when SUBSTRATE_CONFIG or
+// CONDUIT_DATA_DIR are assigned in front. The arguments after the subcommand must be static.
 func IsAwait(p *cmdparse.Parsed, binary string) bool {
 	if p.Err != "" || len(p.Segments) != 1 || binary == "" || !path.IsAbs(binary) {
 		return false
 	}
 	s := p.Segments[0]
-	if s.Opaque || len(s.Argv) < 3 || s.Argv[0] != binary || s.Argv[1] != "await" || len(s.Wrappers) > 0 || len(s.Redirects) > 0 || len(s.Env) > 0 && !onlyConduitEnv(s.Env) {
+	// A program written with $HOME is parsed as a dynamic (opaque) command; that is the one
+	// dynamic word allowed, and only when it resolves to this binary.
+	dynamicBin := len(s.DynArg) > 0 && s.DynArg[0]
+	if s.Opaque && !dynamicBin || len(s.Argv) < 2 || len(s.Wrappers) > 0 || len(s.Redirects) > 0 || len(s.Env) > 0 && !onlyConduitEnv(s.Env) {
 		return false
 	}
-	for i := 2; i < len(s.Argv); i++ {
+	if expandHome(s.Argv[0]) != binary || !conduitPassThrough[s.Argv[1]] {
+		return false
+	}
+	for i := 1; i < len(s.Argv); i++ {
 		if d := s.DynArg; i < len(d) && d[i] {
 			return false
 		}
 	}
 	return true
+}
+
+// expandHome resolves a leading $HOME, ${HOME} or ~ against the user's home directory;
+// any other variable leaves the word unresolved (it then matches no binary).
+func expandHome(w string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return w
+	}
+	for _, pre := range []string{"${HOME}", "$HOME", "~"} {
+		if rest, ok := strings.CutPrefix(w, pre); ok && (rest == "" || strings.HasPrefix(rest, "/")) {
+			return path.Clean(home + rest)
+		}
+	}
+	return w
 }
 
 func onlyConduitEnv(names []string) bool {
