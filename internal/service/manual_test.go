@@ -201,3 +201,19 @@ func TestApprovedRerunIsRedeemedAcrossSessions(t *testing.T) {
 		t.Errorf("another agent must file its own approval: submits %d", *submits)
 	}
 }
+
+func TestDeniedRerunNeitherRunsNorAsksAgain(t *testing.T) {
+	gc, submits := fakeGate(t, approvalapi.OutcomeDenied, approvalapi.Actor{Sub: "usr_owner", Kind: approvalapi.KindHuman})
+	s := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", Gate: gc, QuickApprovals: true}))
+	dir := t.TempDir()
+	r1, _ := s.Gate(context.Background(), manualCall(t, "PreToolUse", "rm notes.tmp", dir, "d1", nil))
+	r2, _ := s.Gate(context.Background(), manualCall(t, "PreToolUse", "rm notes.tmp", dir, "d2", nil))
+	for _, r := range []*GateResult{r1, r2} {
+		if r.Reply.Decision != "deny" || !strings.Contains(r.Reply.Reason, "DENIED") {
+			t.Errorf("%+v", r.Reply)
+		}
+	}
+	if *submits != 1 {
+		t.Errorf("a re-run asked again: submits %d", *submits)
+	}
+}

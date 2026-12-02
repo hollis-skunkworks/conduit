@@ -344,6 +344,12 @@ func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eve
 	if err != nil {
 		return deny("conduit: critical tier, and the approval request could not be filed: " + s.text(err.Error(), 300) + ". It was not run.")
 	}
+	if run.State == store.StateDenied {
+		// The owner said no to exactly this: a re-run neither runs nor asks again.
+		apr, _ := s.store.GateApproval(run.ID)
+		return deny("conduit: DENIED. The owner denied exactly this command (Gatecrasher " + apr + ", run " + run.ID + "). It did not run and will not run; " +
+			"running it again does not ask again. Do not retry variants of it. If it is still needed, ask the owner directly.")
+	}
 	// Wait for the owner inside the call for a moment (approval_hold), within the
 	// harness's hook timeout. Codex cancels a tool call that looks hung, so it only
 	// picks up a decision already made.
@@ -377,7 +383,8 @@ func (s *Service) harnessApproval(ctx context.Context, c *gateway.Call, cmd, eve
 		}
 		return gateway.Reply{Decision: hooks.DecisionAllow}, fmt.Sprintf("conduit: the owner approved this command (Gatecrasher %s, run %s); it runs once, in %s sandbox.", apr, run.ID, sbx)
 	case errors.Is(err, ErrDenied):
-		return deny("conduit: the owner denied this command (Gatecrasher " + apr + "). It was not run; do not retry variants of it.")
+		return deny("conduit: DENIED. The owner denied this command (Gatecrasher " + apr + ", run " + run.ID + "). It did not run and will not run; " +
+			"running it again does not ask again. Do not retry variants of it. If it is still needed, ask the owner directly.")
 	case errors.Is(err, ErrStillPending):
 		return deny(pendingWhy(apr, run.ID, sbx, g.Binary))
 	case errors.Is(err, ErrExpired):

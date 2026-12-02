@@ -389,6 +389,8 @@ seat. The Gatecrasher key is listed under `approvals.producers` as `conduit`.
    and runs it once, under the approved profile. The same agent means the same `CONDUIT_AGENT`, else the same seat, else
    the same session. This works from any of that agent's sessions, within the approval TTL. For Codex, Codex runs it in
    its sandbox. A run that is done is never redeemed again. Another agent files its own approval.
+   A command the owner **denied** answers "DENIED" on every identical re-run within the TTL. It never runs, and it never asks
+   again.
 4. **Sync:** `conduit sync` also settles pending runs whose approvals were decided, so the report shows the outcome.
 
 ### When the hub is unreachable
