@@ -24,6 +24,9 @@ func (c *cmd) hook(args []string) int {
 	if len(args) > 0 && args[0] == "install" {
 		return c.hookInstall(args[1:])
 	}
+	if len(args) > 0 && (args[0] == "merge" || args[0] == "unmerge") {
+		return c.hookMerge(args[0], args[1:])
+	}
 	if len(args) == 2 && args[1] == "--writes" {
 		return c.hookWrites(args[0])
 	}
@@ -31,8 +34,9 @@ func (c *cmd) hook(args []string) int {
 	if len(args) == 3 && (args[1] == "--boundary" || args[1] == "-boundary") {
 		boundary, args = args[2], args[:1]
 	}
-	if len(args) != 1 || (boundary != "" && boundary != gateway.BoundaryHarness) {
-		return c.fail("usage: conduit hook claude|codex|gemini|antigravity [--boundary harness | --writes]  (reads the hook event on stdin)\n       conduit hook install <harness> [-boundary harness] [-conduit PATH] [-env NAME=VALUE]...")
+	if len(args) != 1 || (boundary != "" && boundary != gateway.BoundaryHarness && boundary != gateway.BoundaryAuto) ||
+		(boundary == gateway.BoundaryAuto && gateway.CanonicalHarness(args[0]) != gateway.Codex) {
+		return c.fail("usage: conduit hook claude|codex|gemini|antigravity [--boundary harness|auto (codex) | --writes]  (reads the hook event on stdin)\n       conduit hook install <harness> [-boundary harness|auto] [-conduit PATH] [-env NAME=VALUE]...\n       conduit hook merge|unmerge <harness> -file PATH [-backup-dir DIR] [install flags]")
 	}
 	block := func(reason string) int {
 		msg, code := gateway.FailClosed(reason)
@@ -54,8 +58,11 @@ func (c *cmd) hook(args []string) int {
 		}
 		return block(err.Error())
 	}
+	if boundary == gateway.BoundaryAuto {
+		boundary = gateway.CodexBoundary(raw)
+	}
 	call.Boundary = boundary
-	call.Seat, call.Role = os.Getenv("CONDUIT_SEAT"), os.Getenv("CONDUIT_ROLE")
+	call.Seat, call.Role, call.AgentLabel = os.Getenv("CONDUIT_SEAT"), os.Getenv("CONDUIT_ROLE"), os.Getenv("CONDUIT_AGENT")
 	res, err := c.svc.Gate(c.ctx, call)
 	if err != nil {
 		if call.IsPost() {
@@ -87,7 +94,7 @@ func (c *cmd) hookInstall(args []string) int {
 	fs.SetOutput(c.err)
 	bin := fs.String("conduit", "", "absolute path of the conduit binary (default: this one)")
 	timeout := fs.Int("timeout", 600, "hook timeout in seconds (a critical command waits for approval inside the call)")
-	boundary := fs.String("boundary", "", "harness: the harness's own sandbox is the boundary (Codex); Conduit decides, records and routes approvals")
+	boundary := fs.String("boundary", "", "harness: the harness's own sandbox is the boundary (Codex); Conduit decides, records and routes approvals; auto (Codex): harness when Codex runs sandboxed, else Conduit's sandbox")
 	var env multiFlag
 	fs.Var(&env, "env", "NAME=VALUE set for the hook (SUBSTRATE_CONFIG, CONDUIT_DATA_DIR); repeatable")
 	if len(args) == 0 {
@@ -254,7 +261,7 @@ func (c *cmd) hookWrites(harness string) int {
 	raw, err := io.ReadAll(io.LimitReader(c.in, maxWriteHookInput+1))
 	if err == nil && len(raw) <= maxWriteHookInput {
 		if call, perr := gateway.ParseCall(harness, raw); perr == nil {
-			call.Seat, call.Role = os.Getenv("CONDUIT_SEAT"), os.Getenv("CONDUIT_ROLE")
+			call.Seat, call.Role, call.AgentLabel = os.Getenv("CONDUIT_SEAT"), os.Getenv("CONDUIT_ROLE"), os.Getenv("CONDUIT_AGENT")
 			if _, rerr := c.svc.RecordWrites(call); rerr != nil {
 				fmt.Fprintf(c.err, "conduit gateway: could not record the write: %v\n", rerr)
 			}
@@ -262,6 +269,88 @@ func (c *cmd) hookWrites(harness string) int {
 	}
 	if gateway.CanonicalHarness(harness) == gateway.Antigravity {
 		_, _ = c.out.Write([]byte("{}\n"))
+	}
+	return ExitOK
+}
+
+// hookMerge is `conduit hook merge|unmerge <harness> -file PATH`: add Conduit's hooks to a
+// harness settings file (or take them out again), keeping everything else in it. An
+// existing file is copied to -backup-dir first. Merging twice changes nothing.
+func (c *cmd) hookMerge(verb string, args []string) int {
+	fs := flag.NewFlagSet("hook "+verb, flag.ContinueOnError)
+	fs.SetOutput(c.err)
+	file := fs.String("file", "", "the settings file to change (created when missing, for merge)")
+	backup := fs.String("backup-dir", "", "copy the file here before changing it")
+	bin := fs.String("conduit", "", "absolute path of the conduit binary (default: this one)")
+	timeout := fs.Int("timeout", 600, "hook timeout in seconds")
+	boundary := fs.String("boundary", "", "harness | auto (Codex)")
+	var env multiFlag
+	fs.Var(&env, "env", "NAME=VALUE set for the hook; repeatable")
+	if len(args) == 0 {
+		return c.fail("usage: conduit hook %s <harness> -file PATH [-backup-dir DIR] [-conduit PATH] [-env NAME=VALUE]...", verb)
+	}
+	harness := gateway.CanonicalHarness(args[0])
+	if harness == "" {
+		return c.fail("unsupported harness %q", args[0])
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		return ExitError
+	}
+	if *file == "" {
+		return c.fail("hook %s: -file is required", verb)
+	}
+	if *bin == "" {
+		*bin = selfPath()
+	}
+	opts := gateway.InstallOptions{Binary: *bin, Env: env, Timeout: time.Duration(*timeout) * time.Second, Boundary: *boundary}
+	changed, saved, err := gateway.MergeFile(*file, harness, opts, verb == "unmerge", *backup)
+	if err != nil {
+		return c.fail("hook %s: %v", verb, err)
+	}
+	switch {
+	case !changed:
+		fmt.Fprintf(c.out, "%s: unchanged\n", *file)
+	case saved != "":
+		fmt.Fprintf(c.out, "%s: %sd (backup %s)\n", *file, verb, saved)
+	default:
+		fmt.Fprintf(c.out, "%s: %sd\n", *file, verb)
+	}
+	return ExitOK
+}
+
+// sync is `conduit sync`: forward this machine's queued gateway records to the Conduit
+// that keeps them, then pull its Registry snapshot. It never blocks a hook: run it from
+// a timer (launchd, systemd) or by hand.
+func (c *cmd) sync(args []string) int {
+	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
+	fs.SetOutput(c.err)
+	asJSON := fs.Bool("json", false, "JSON output")
+	quiet := fs.Bool("q", false, "print nothing when all went well")
+	if err := fs.Parse(args); err != nil {
+		return ExitError
+	}
+	res, err := c.svc.Sync(c.ctx)
+	if err != nil {
+		return c.fail("sync: %v", err)
+	}
+	if *asJSON {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(c.out, string(b))
+	} else if !*quiet || res.PushError != "" || res.FetchError != "" {
+		fmt.Fprintf(c.out, "sent %d, queued %d, run states %d", res.Sent, res.Left, res.RunStates)
+		if res.Snapshot != "" {
+			fmt.Fprintf(c.out, ", registry snapshot of %s", res.Snapshot)
+		}
+		fmt.Fprintln(c.out)
+		if res.PushError != "" {
+			fmt.Fprintf(c.out, "push: %s\n", res.PushError)
+		}
+		if res.FetchError != "" {
+			fmt.Fprintf(c.out, "registry snapshot: %s\n", res.FetchError)
+		}
+	}
+	if res.PushError != "" {
+		return ExitError
 	}
 	return ExitOK
 }

@@ -1,0 +1,178 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hollis-labs/tools/conduit/internal/gatecrasher"
+	"github.com/hollis-labs/tools/conduit/internal/gateway"
+	"github.com/hollis-labs/tools/conduit/internal/registry"
+	"github.com/hollis-labs/tools/conduit/internal/third_party/approvalapi"
+)
+
+func manualCall(t *testing.T, event, cmd, dir, use string, resp map[string]any) *gateway.Call {
+	t.Helper()
+	c := claudeShell(t, event, cmd, dir, use, resp)
+	c.Seat, c.AgentLabel = "manual/test-laptop", "human-driven:claude-code"
+	return c
+}
+
+func TestForwardToAgentOS(t *testing.T) {
+	// the Conduit on the hub: it keeps the records and serves its Registry snapshot
+	snapFile := filepath.Join(t.TempDir(), "registry-cli.json")
+	if err := registry.Save(snapFile, &registry.Snapshot{Schema: registry.SnapshotSchema, FetchedAt: time.Now().UTC(), Entries: map[string]registry.Entry{}}); err != nil {
+		t.Fatal(err)
+	}
+	server := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", SnapshotFile: snapFile}))
+	var posts int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer ingest-key" {
+			w.WriteHeader(401)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/gateway/ingest":
+			posts++
+			var b ForwardBatch
+			if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+				w.WriteHeader(400)
+				return
+			}
+			res, err := server.Ingest(b)
+			if err != nil {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(err.Error()))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(res)
+		case "/api/gateway/registry-snapshot":
+			b, _ := server.RegistrySnapshotBytes()
+			_, _ = w.Write(b)
+		}
+	}))
+	defer ts.Close()
+	key := filepath.Join(t.TempDir(), "key")
+	_ = os.WriteFile(key, []byte("ingest-key\n"), 0o600)
+	localSnap := filepath.Join(t.TempDir(), "local-registry.json")
+	laptop := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", SnapshotFile: localSnap,
+		Forward: &Forwarder{URL: ts.URL, KeyFile: key, Node: "test-laptop"}}))
+
+	dir := t.TempDir()
+	if _, err := laptop.Gate(context.Background(), manualCall(t, "PreToolUse", "ls", dir, "a1", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.Gate(context.Background(), manualCall(t, "PreToolUse", "echo hi > made.txt", dir, "a2", nil)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "made.txt"), []byte("hi"), 0o600)
+	if _, err := laptop.Gate(context.Background(), manualCall(t, "PostToolUse", "echo hi > made.txt", dir, "a2", map[string]any{"stdout": ""})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.Gate(context.Background(), manualCall(t, "PreToolUse", "rm -rf /", dir, "a3", nil)); err != nil {
+		t.Fatal(err)
+	}
+	// the created path counts for the laptop's own provenance, as human-driven:claude-code
+	if cb := laptop.createdBy("human-driven:claude-code", filepath.Join(dir, "made.txt"), time.Now().Add(time.Second)); cb == nil {
+		t.Fatal("laptop provenance missing")
+	}
+	res, err := laptop.Sync(context.Background())
+	if err != nil || res.PushError != "" || res.Left != 0 || res.Sent < 4 {
+		t.Fatalf("sync %+v %v", res, err)
+	}
+	if res.Snapshot == "" {
+		t.Errorf("snapshot not pulled: %+v", res)
+	}
+	if _, err := registry.Load(localSnap); err != nil {
+		t.Errorf("pulled snapshot: %v", err)
+	}
+	// a second sync sends nothing new
+	if res2, _ := laptop.Sync(context.Background()); res2.Sent != 0 {
+		t.Errorf("second sync resent %d", res2.Sent)
+	}
+	rep, err := server.GateReport(time.Now().Add(-time.Hour), time.Now().Add(time.Minute), nil)
+	if err != nil || len(rep.Seats) != 1 {
+		t.Fatalf("report %+v %v", rep, err)
+	}
+	r := rep.Seats[0]
+	if !r.Manual || r.Seat != "manual/test-laptop" || r.Nodes[0] != "test-laptop" || r.Agents["human-driven:claude-code"] != 3 ||
+		r.Actions["allow"] != 1 || r.Actions["sandbox"] != 1 || r.Actions["deny"] != 1 {
+		t.Errorf("seat report %+v", r)
+	}
+	// forwarded records never feed the hub's own provenance
+	if cb := server.createdBy("human-driven:claude-code", filepath.Join(dir, "made.txt"), time.Now().Add(time.Second)); cb != nil {
+		t.Errorf("a forwarded path must not count on the hub: %+v", cb)
+	}
+	if evs, _ := server.store.SeatEvents("manual/test-laptop", time.Now().Add(-time.Hour)); len(evs) != 0 {
+		t.Errorf("forwarded events in local history: %d", len(evs))
+	}
+}
+
+func TestIngestOnlyManualSeats(t *testing.T) {
+	s := newSvc(t, WithGateway(GatewayConfig{Binary: "/c"}))
+	_, err := s.Ingest(ForwardBatch{Node: "x", Events: []ForwardEvent{{ID: "e1", Seat: "worker-engineer", At: time.Now()}}})
+	if err == nil || !strings.Contains(err.Error(), "manual") {
+		t.Fatalf("a planted seat must not be forwarded: %v", err)
+	}
+	if _, err := s.Ingest(ForwardBatch{Node: "Bad Node"}); err == nil {
+		t.Fatal("bad node accepted")
+	}
+}
+
+func TestForwardUnreachableKeepsRecords(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	_ = os.WriteFile(key, []byte("k"), 0o600)
+	laptop := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", SnapshotFile: filepath.Join(t.TempDir(), "s.json"),
+		Forward: &Forwarder{URL: "http://127.0.0.1:1", KeyFile: key, Node: "test-laptop", Timeout: time.Second}}))
+	if _, err := laptop.Gate(context.Background(), manualCall(t, "PreToolUse", "ls", t.TempDir(), "b1", nil)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := laptop.Sync(context.Background())
+	if err != nil || res.PushError == "" || !res.Unreachable || res.Left != 1 {
+		t.Fatalf("offline sync %+v %v", res, err)
+	}
+}
+
+func TestQuickApprovals(t *testing.T) {
+	dir := t.TempDir()
+	// pending: refused at once with the approval id
+	gc, _ := fakeGate(t, approvalapi.Outcome(""), approvalapi.Actor{})
+	s := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", Gate: gc, QuickApprovals: true}))
+	start := time.Now()
+	res, err := s.Gate(context.Background(), manualCall(t, "PreToolUse", "rm notes.tmp", dir, "q1", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Reply.Decision != "deny" || !strings.Contains(res.Reply.Reason, "sent to the owner") || !strings.Contains(res.Reply.Reason, "apr_") {
+		t.Errorf("pending: %+v", res.Reply)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("the call waited %s", time.Since(start))
+	}
+	// approved: rewritten to run the approved run
+	gc2, _ := fakeGate(t, approvalapi.OutcomeApproved, approvalapi.Actor{Sub: "usr_owner", Kind: approvalapi.KindHuman})
+	s2 := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", Gate: gc2, QuickApprovals: true}))
+	res, _ = s2.Gate(context.Background(), manualCall(t, "PreToolUse", "rm notes.tmp", dir, "q2", nil))
+	if res.Reply.Decision != "allow" || !strings.Contains(res.Reply.Rewrite, " await -wait 30s ") {
+		t.Errorf("approved: %+v", res.Reply)
+	}
+	// Gatecrasher unreachable: refused with the offline rule, quickly
+	key := filepath.Join(t.TempDir(), "key")
+	_ = os.WriteFile(key, []byte("k"), 0o600)
+	s3 := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", QuickApprovals: true, GateTimeout: 3 * time.Second,
+		Gate: gatecrasher.Client{URL: "http://127.0.0.1:1", KeyFile: key, Source: "conduit", OwnerSub: "usr_owner"}}))
+	start = time.Now()
+	res, _ = s3.Gate(context.Background(), manualCall(t, "PreToolUse", "rm notes.tmp", dir, "q3", nil))
+	if res.Reply.Decision != "deny" || !strings.Contains(res.Reply.Reason, "cannot be reached") {
+		t.Errorf("offline: %+v", res.Reply)
+	}
+	if time.Since(start) > 8*time.Second {
+		t.Errorf("offline took %s", time.Since(start))
+	}
+}

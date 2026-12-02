@@ -66,6 +66,27 @@ func Rewrite(r RunSpec) string {
 	return strings.Join(parts, " ")
 }
 
+// AwaitRewrite renders `conduit await <run>`: the command that executes a gateway run the
+// owner already approved, confined as the run records.
+func AwaitRewrite(r RunSpec, runID string) string {
+	q := func(s string) string {
+		out, err := syntax.Quote(s, syntax.LangBash)
+		if err != nil {
+			return "''"
+		}
+		return out
+	}
+	var parts []string
+	for _, kv := range r.Env {
+		name, val, ok := strings.Cut(kv, "=")
+		if ok && envName.MatchString(name) {
+			parts = append(parts, name+"="+q(val))
+		}
+	}
+	parts = append(parts, q(r.Binary), "await", "-wait", "30s", q(runID))
+	return strings.Join(parts, " ")
+}
+
 // Unwrap recognizes a command that is itself one plain `conduit run ... -c CMD`
 // invocation (an agent following the docs, or a rewrite seen again) and returns
 // CMD, so the gateway decides on what will actually run and re-emits its own

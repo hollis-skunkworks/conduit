@@ -79,8 +79,12 @@ type RequestContext struct {
 	Evidence []any        `json:"evidence"`
 }
 
-// agentID names an agent for provenance: its seat when planted, else its harness session.
+// agentID names an agent for provenance: the agent its hook was installed for (CONDUIT_AGENT),
+// else its seat when planted, else its harness session.
 func agentID(e *store.GateEvent) string {
+	if e.AgentLabel != "" {
+		return e.AgentLabel
+	}
 	if e.Seat != "" {
 		return e.Seat
 	}

@@ -61,6 +61,9 @@ CLI gateway (harness hooks; docs/gateway.md):
                               decide one hooked shell call (event JSON on stdin, the harness's reply on stdout)
   conduit hook install <harness> [-conduit PATH] [-env NAME=VALUE]...
                               print the harness config that installs the hook
+  conduit hook merge|unmerge <harness> -file PATH [-backup-dir DIR] [install flags]
+                              add the hooks to a settings file (or remove them), keeping everything else
+  conduit sync [-q] [-json]     forward this machine's gateway records (conduit.gateway.forward); pull the Registry snapshot
   conduit run -gateway [-wait 9m] -c "cmd"
                               run through the gateway: ground runs, elevated runs sandboxed, critical waits for the owner
   conduit gate [-json] "cmd"    gateway dry run: tier, action, sandbox, Registry view (exit 0, 4 approve, 3 deny)
@@ -140,6 +143,8 @@ func (c *cmd) dispatch(args []string) int {
 		code = c.effects(args[1:])
 	case "registry":
 		code = c.registryCmd(args[1:])
+	case "sync":
+		code = c.sync(args[1:])
 	default:
 		fmt.Fprintf(stderr, "conduit: unknown command %q\n\n%s", args[0], usage)
 		return ExitError

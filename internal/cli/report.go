@@ -107,15 +107,22 @@ func (c *cmd) gateReport(args []string) int {
 		fmt.Fprintln(c.out, "| seat | harnesses | sessions | calls | allow | sandbox | approve | deny | split | budget hits | failed | fail-closed |")
 		fmt.Fprintln(c.out, "|---|---|---|---|---|---|---|---|---|---|---|---|")
 		for _, r := range rep.Seats {
-			fmt.Fprintf(c.out, "| %s | %s | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d |\n", r.Seat, counts(r.Harnesses), r.Sessions, r.Calls,
+			seat := r.Seat
+			if r.Manual {
+				seat += " (owner's manual sessions)"
+			}
+			fmt.Fprintf(c.out, "| %s | %s | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d |\n", seat, counts(r.Harnesses), r.Sessions, r.Calls,
 				r.Actions["allow"], r.Actions["sandbox"], r.Actions["approve"], r.Actions["deny"], r.Actions["split"], r.BudgetHits, r.Failed, r.FailClosed)
 		}
 		fmt.Fprintln(c.out)
 		for _, r := range rep.Seats {
-			if len(r.Approvals)+len(r.Denied) == 0 && len(r.Violations) == 0 {
+			if len(r.Approvals)+len(r.Denied) == 0 && len(r.Violations) == 0 && !r.Manual {
 				continue
 			}
 			fmt.Fprintf(c.out, "## %s\n", r.Seat)
+			if r.Manual {
+				fmt.Fprintf(c.out, "- the owner's manual sessions, forwarded from %s; agents: %s\n", strings.Join(r.Nodes, ", "), counts(r.Agents))
+			}
 			for _, a := range r.Approvals {
 				fmt.Fprintf(c.out, "- approval (%s, %s): `%s` %s\n", a.Harness, a.At.UTC().Format("01-02 15:04"), oneLineSafe(a.Command, 120), a.State)
 			}

@@ -21,6 +21,14 @@ section before running the repository release script. No releases are tagged yet
 
 ### Added
 
+- The owner's manual sessions on another machine (CW-20261202-0029): `conduit.gateway.forward` sends gate events,
+  harness writes and created paths to the hub (`POST /api/gateway/ingest`, scope `conduit.ingest`, `manual/` seats
+  only) through `conduit sync`, which also pulls the Registry snapshot. Records keep their node and never feed
+  the hub's own provenance. `CONDUIT_AGENT` labels the agent (`human-driven:<harness>`); `gate-report` marks manual seats.
+  `quick_approvals` files a critical command's approval and refuses at once (an approved re-run goes through
+  `conduit await`); an unreachable Gatecrasher refuses within `gatecrasher.timeout`. `registry.max_age`,
+  `conduit hook merge|unmerge` (keeps everything else in the file, with a backup) and `--boundary auto` for Codex.
+
 - Shell provenance: files created by redirects, `tee`, `touch`, `mkdir`, `cp`/`mv`/`install`/`ln` destinations,
   `git clone`/`worktree add` and a lone `mktemp` are recorded per agent and run (`created_paths`), so Gatecrasher's
   `own-*` rules can match. `conduit hook install claude` adds `PostToolUse` on `Bash` and the write-provenance hooks.

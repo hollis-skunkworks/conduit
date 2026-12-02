@@ -203,6 +203,7 @@ func (s *Service) submit(ctx context.Context, rq RunRequest, rb *runbook.Runbook
 	}
 	if id, ok := strings.CutPrefix(rq.Parent, "gate:"); ok && id != "" {
 		_ = s.store.LinkGateEvent(id, run.ID) // best effort: the run carries the parent either way
+		s.enqueue(store.OutboxGate, id)
 	}
 	full, err := s.store.GetRun(run.ID)
 	if err != nil {

@@ -240,6 +240,7 @@ var forwarded = []struct{ name, short string }{
 	{"await", "Wait for the owner's Gatecrasher decision on a pending gateway run, then run it"},
 	{"effects", "Export the built-in effect tables as a Registry prior"},
 	{"registry", "Registry snapshot (refresh, status) and observations (observe)"},
+	{"sync", "Forward this machine's gateway records to the Conduit that keeps them; pull its Registry snapshot"},
 }
 
 func commandNames() []string {

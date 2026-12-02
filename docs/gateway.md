@@ -255,6 +255,122 @@ A file another tool changed later keeps its creator; an edited file has none.
 Planted agents get the hook from the planter (agent-system `bin/render.py`, a profile's `conduit_gateway` setting). For your
 own sessions, merge the printed block into your user settings yourself.
 
+## The owner's manual sessions on another machine
+
+The owner's own `claude`, `codex` and `agy` sessions on his Mac (home-laptop, by hand or through `agent-boot`) go through the
+same hooks as the worker seats. "The hub" below is the machine that runs the seats, Conduit's service and Gatecrasher (owner approval 2026-12-02, CW-20261202-0029). The difference is where the records live:
+the Mac decides and records locally, then forwards everything to the Conduit on the hub, so `conduit gate-report` and
+Gatecrasher's policy engine there see it.
+
+| | Worker seat (on the hub) | Manual session on the Mac |
+|---|---|---|
+| Seat / agent | the planted seat | `CONDUIT_SEAT=manual/home-laptop`, `CONDUIT_AGENT=human-driven:<harness>` (`claude-code`, `codex`, `antigravity`) |
+| Decides and records | `conduit hook` into the hub's database | `conduit hook` into the Mac's database (`~/.local/share/conduit-gateway`), forwarded by `conduit sync` |
+| Elevated | sandboxed (bwrap) | sandboxed (srt, `@anthropic-ai/sandbox-runtime@0.0.83`) |
+| Critical | waits in the call (Codex: quick) | **quick approvals**: filed in the hub's Gatecrasher, refused at once with the approval id; run the same command again after the decision |
+| Registry | snapshot refreshed every minute | the hub's snapshot, pulled by `conduit sync`; applies for 24 h (`registry.max_age`) |
+
+`gate-report` lists the seat as `manual/home-laptop (owner's manual sessions)`, with the forwarding machine and the calls
+per agent. Forwarded records are kept with their node and never count for the hub's own provenance: their paths are on
+the Mac.
+
+### Configuration on the Mac
+
+`~/.config/conduit/conduit.yaml` (`SUBSTRATE_CONFIG`):
+
+```yaml
+conduit:
+  gateway:
+    critical: approve
+    quick_approvals: true          # never hold the owner's call: file, refuse with the id, run on a re-run once decided
+    registry:
+      max_age: 24h                 # keep applying the last pulled snapshot while the hub is away
+    gatecrasher:
+      url: https://gatecrasher.example.org
+      key_file: /Users/<you>/.config/conduit/gatecrasher.key   # a dedicated producer key (source conduit), never the owner key
+      source: conduit
+      owner_sub: human:chrispian
+      timeout: 8s                  # an unreachable Gatecrasher refuses the critical command within this
+    forward:
+      url: https://conduit.example.org
+      key_file: /Users/<you>/.config/conduit/ingest.key        # a Conduit API key with only conduit.ingest
+      node: home-laptop
+      timeout: 10s
+    sandbox:
+      backend: srt
+      srt_path: /Users/<you>/.config/conduit/bin/srt           # wrapper: node + the pinned sandbox-runtime
+      network_allow: [github.com, "*.github.com", "*.githubusercontent.com", proxy.golang.org, sum.golang.org, registry.npmjs.org, pypi.org, files.pythonhosted.org]
+```
+
+On the hub: the Conduit API answers on `https://conduit.example.org` (Caddy, tailnet only, and only
+`/api/gateway/*` is routed). `POST /api/gateway/ingest` and `GET /api/gateway/registry-snapshot` need the scope
+`conduit.ingest`. Ingest accepts only seats that start with `manual/`, so a forwarding machine cannot pose as a planted
+seat. The Gatecrasher key is listed under `approvals.producers` as `conduit`.
+
+### Install
+
+1. **Back up** everything that changes to `~/.config/conduit/backups/<date>/` (`conduit hook merge -backup-dir` does this
+   for the settings files).
+2. **Binary and sandbox:** a darwin/arm64 `conduit` at `~/.config/conduit/bin/conduit` (not on PATH, so it shadows
+   nothing). `npm install --prefix ~/.config/conduit/srt @anthropic-ai/sandbox-runtime@0.0.83`, plus the `srt` wrapper
+   that runs it with an absolute `node`.
+3. **Credentials:** `gatecrasher.key` and `ingest.key`, both 0600, created on the hub for this machine only.
+4. **Hooks**, merged into the existing files (the owner's own hooks and settings stay; `merge` twice changes nothing):
+
+   | Harness | File | Hooks |
+   |---|---|---|
+   | Claude Code, by hand | `~/.claude/settings.json` | PreToolUse `Bash` (fail closed), PostToolUse `Bash` and the write tools |
+   | Codex, by hand and `agent-boot` shared mode | `~/.codex/hooks.json`, trusted in `~/.codex/config.toml` | PreToolUse/PostToolUse on the shell tools (`--boundary auto`), PostToolUse `apply_patch` |
+   | Antigravity, by hand | `~/.gemini/config/hooks.json` (`conduit-gateway`) | PreToolUse/PostToolUse `run_command`, PostToolUse on the write tools |
+   | `agent-boot` sessions | the session's own files: `claude-settings.json`, `codex-home/hooks.json`, `.agents/hooks.json` | the same, merged by `~/.config/conduit/agent-boot-hooks.sh` on every boot and resume |
+
+   `agent-boot` bypasses user-level hooks on purpose (Claude `--setting-sources project,local`, Codex its own
+   `CODEX_HOME`, agy a private `HOME`), so it calls that script after it renders each session's settings.
+
+   ```sh
+   C=~/.config/conduit/bin/conduit; B=~/.config/conduit/backups/$(date +%F)
+   ENV="-env SUBSTRATE_CONFIG=$HOME/.config/conduit/conduit.yaml -env CONDUIT_DATA_DIR=$HOME/.local/share/conduit-gateway -env CONDUIT_SEAT=manual/home-laptop"
+   $C hook merge claude -file ~/.claude/settings.json -backup-dir $B $ENV -env CONDUIT_AGENT=human-driven:claude-code
+   $C hook merge codex -file ~/.codex/hooks.json -backup-dir $B -boundary auto $ENV -env CONDUIT_AGENT=human-driven:codex
+   $C hook merge antigravity -file ~/.gemini/config/hooks.json -backup-dir $B $ENV -env CONDUIT_AGENT=human-driven:antigravity
+   ```
+5. **Codex boundary:** `--boundary auto` uses Codex's own sandbox when Codex runs sandboxed (an interactive `codex`) and
+   Conduit's srt sandbox when Codex runs with full access (`agent-boot`: `--dangerously-bypass-approvals-and-sandbox`, or
+   `--sandbox danger-full-access` / a profile with `sandbox_mode = "danger-full-access"`). It reads the codex command
+   line above the hook.
+6. **Forwarding:** a LaunchAgent (`~/Library/LaunchAgents/cloud.nanite.conduit-sync.plist`) runs `conduit sync -q`
+   every 60 seconds. `conduit sync` by hand shows what is queued.
+
+### When the hub is unreachable
+
+The hooks never call the hub for ground or elevated commands, so a session never waits on the network for them.
+
+- **Local evaluation keeps working:** the parser, the built-in tables, the gateway policy and the last pulled Registry
+  snapshot (for 24 hours; after that the built-in tables decide).
+- **Ground** commands run, and **elevated** commands run in the srt sandbox, as usual.
+- **Critical** commands are refused within the Gatecrasher timeout (8 s) with: "Gatecrasher on the hub cannot be
+  reached right now, so it was not run. While the hub is unreachable, critical commands are refused; ground commands
+  run and elevated ones run in the sandbox." Nothing is queued for approval.
+- **Records** stay in the Mac's database and outbox; the next successful `conduit sync` sends them, with their outcomes
+  and the runs' final states. The sync itself is bounded by `forward.timeout`.
+
+### Uninstall and rollback
+
+```sh
+C=~/.config/conduit/bin/conduit
+$C hook unmerge claude -file ~/.claude/settings.json -backup-dir ~/.config/conduit/backups/uninstall
+$C hook unmerge codex -file ~/.codex/hooks.json -backup-dir ~/.config/conduit/backups/uninstall
+$C hook unmerge antigravity -file ~/.gemini/config/hooks.json -backup-dir ~/.config/conduit/backups/uninstall
+launchctl bootout gui/$(id -u)/cloud.nanite.conduit-sync; rm ~/Library/LaunchAgents/cloud.nanite.conduit-sync.plist
+rm ~/.config/conduit/agent-boot-hooks.sh      # agent-boot then plants sessions without Conduit
+```
+
+`unmerge` removes only Conduit's hook groups (commands that run `conduit hook`). To roll a file back to exactly what it
+was, copy its backup from `~/.config/conduit/backups/<date>/` over it. The Codex trust entries Conduit added to
+`~/.codex/config.toml` are harmless without the hooks; restore the backup to remove them. Run `conduit sync` once more
+before deleting `~/.local/share/conduit-gateway`, so nothing queued is lost. On the hub, revoke the two keys (the
+Gatecrasher producer entry and the Conduit API key).
+
 ## Sandboxes
 
 | Profile | Linux (bubblewrap, go-sandbox) | macOS (srt, @anthropic-ai/sandbox-runtime) |
@@ -343,6 +459,8 @@ each command as its own run, so the per-command tier and sandbox apply, rather t
   the hook runs as agy's child with whatever environment agy has.
 - Antigravity hook input carries plain strings (verified live). The adapter also accepts JSON-encoded values, as seen in
   conversation logs.
+- A manual machine's fail-closed hook answers (`hook-failures.jsonl`) stay on that machine; `gate-report` on the hub
+  does not show them.
 - Codex fails open if a hook crashes or times out. Codex also skips untrusted user hooks silently, which the planter's
   `codex-hook-trust` covers.
 - Registry argument `pattern` rules are not evaluated yet. A rule with an argument condition never applies, so it cannot loosen

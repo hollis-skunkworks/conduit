@@ -21,12 +21,20 @@ import (
 //	      observe: false         # publish tool_observation/1 aggregates from `conduit serve`
 //	      observe_gateway_fields: false  # include the "gateway" block (needs Registry support)
 //	      observe_window: 168h
+//	      max_age: 10m           # how old a snapshot may be and still apply
 //	    gatecrasher:
 //	      url: ""
 //	      key_file: ""           # a Gatecrasher key with gatecrasher.approval.submit and .read
 //	      source: conduit        # the producer name Gatecrasher maps the key to
 //	      owner_sub: ""          # the owner's registry id; critical decisions must carry it
 //	      accept_policies: []    # live policy rules whose decisions stand in for the owner's (empty: none)
+//	      timeout: 20s           # each exchange a hook makes; an unreachable Gatecrasher refuses the command
+//	    quick_approvals: false   # never hold a critical call: file the approval, refuse with its id, run on a re-run once decided
+//	    forward:                 # another machine's hooks (the owner's manual sessions) send their records to the hub
+//	      url: ""                # https://conduit.example (the Conduit that keeps the records)
+//	      key_file: ""           # a Conduit API key with conduit.ingest (0600)
+//	      node: ""               # this machine's name, e.g. home-laptop
+//	      timeout: 10s
 //	    sandbox:
 //	      backend: ""            # go-sandbox | srt; default go-sandbox on Linux, srt on macOS
 //	      srt_path: ""
@@ -42,6 +50,17 @@ type Gateway struct {
 	MaxApprovals int            `json:"max_approvals"`
 	Gatecrasher  GatewayGate    `json:"gatecrasher"`
 	Sandbox      GatewaySandbox `json:"sandbox"`
+	// QuickApprovals never holds a critical call for the owner's decision (see service.GatewayConfig).
+	QuickApprovals bool           `json:"quick_approvals"`
+	Forward        GatewayForward `json:"forward"`
+}
+
+// GatewayForward sends this machine's gateway records to another Conduit.
+type GatewayForward struct {
+	URL     string `json:"url"`
+	KeyFile string `json:"key_file"`
+	Node    string `json:"node"`
+	Timeout string `json:"timeout"`
 }
 
 // GatewayRegistry configures the Registry client.
@@ -52,6 +71,7 @@ type GatewayRegistry struct {
 	Observe              bool   `json:"observe"`
 	ObserveGatewayFields bool   `json:"observe_gateway_fields"`
 	ObserveWindow        string `json:"observe_window"`
+	MaxAge               string `json:"max_age"`
 }
 
 // GatewayGate configures the Gatecrasher producer.
@@ -64,6 +84,7 @@ type GatewayGate struct {
 	// Conduit accepts in the owner's place. Ships empty; a rule is added only after the owner
 	// graduated it in Gatecrasher.
 	AcceptPolicies []string `json:"accept_policies"`
+	Timeout        string   `json:"timeout"`
 }
 
 // GatewaySandbox selects the sandbox backend.
@@ -121,10 +142,29 @@ func parseGateway(raw any) (Gateway, error) {
 			return g, fmt.Errorf("conduit.gateway.approval_wait: %w", err)
 		}
 	}
+	for name, v := range map[string]string{"registry.max_age": g.Registry.MaxAge, "gatecrasher.timeout": g.Gatecrasher.Timeout, "forward.timeout": g.Forward.Timeout} {
+		if v != "" {
+			if d, err := time.ParseDuration(v); err != nil || d <= 0 {
+				return g, fmt.Errorf("conduit.gateway.%s: a positive duration, got %q", name, v)
+			}
+		}
+	}
+	if (g.Forward.URL == "") != (g.Forward.Node == "") {
+		return g, fmt.Errorf("conduit.gateway.forward needs both url and node")
+	}
 	switch g.Sandbox.Backend {
 	case "", "go-sandbox", "srt":
 	default:
 		return g, fmt.Errorf("conduit.gateway.sandbox.backend must be go-sandbox or srt, got %q", g.Sandbox.Backend)
 	}
 	return g, nil
+}
+
+// Duration parses an optional duration, def when empty or invalid.
+func Duration(v string, def time.Duration) time.Duration {
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return def
+	}
+	return d
 }
