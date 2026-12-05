@@ -103,6 +103,13 @@ func apply(seg *cmdparse.Segment, entries map[string]Entry) (state, tier string,
 		return StateUnreviewed, "", nil, false
 	}
 	c := e.Effective
+	if cmdparse.GHReadOnly(seg) && seg.Effect == cmdparse.EffectRead {
+		// A read-only verb of a command group the Registry rates as a whole (its worst
+		// case is gh repo delete): the built-in, per-verb rating stands, and the group's
+		// secret-writing mark does not apply to a read.
+		seg.EffectSource = "table"
+		return StateReviewed, "", nil, false
+	}
 	reg, known := MapEffect(c.Effect)
 	if !known {
 		return StateUnreviewed, "", nil, false

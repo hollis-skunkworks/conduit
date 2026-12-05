@@ -271,6 +271,10 @@ func classify(s *Segment) Effect {
 		}
 	case "env", "printenv":
 		e = EffectRead
+	case "gh":
+		if GHReadOnly(s) {
+			e = EffectRead
+		}
 	}
 	e = refine(s, e)
 	if e == EffectUnknown {
@@ -308,3 +312,44 @@ func positional(s *Segment) []string {
 // Positional exposes the non-flag arguments of a segment (after any
 // subcommand) to policy.
 func (s *Segment) Positional() []string { return positional(s) }
+
+// ghReadNouns are the gh command groups whose view/list/status/diff/checks verbs only
+// read from GitHub. auth (status -t prints a token) and api (any method) are not here.
+var ghReadNouns = map[string]bool{"pr": true, "issue": true, "repo": true, "run": true, "release": true, "workflow": true}
+
+var ghReadVerbs = map[string]bool{"view": true, "list": true, "ls": true, "status": true, "diff": true, "checks": true}
+
+// ghValueFlags take the next word as their value.
+var ghValueFlags = map[string]bool{"-R": true, "--repo": true, "-q": true, "--jq": true, "-t": true, "--template": true,
+	"--json": true, "-L": true, "--limit": true, "-b": true, "--branch": true, "-s": true, "--state": true, "-a": true,
+	"--author": true, "-l": true, "--label": true, "-u": true, "--user": true, "-w": true, "--workflow": true, "-j": true, "--job": true}
+
+// GHVerb is the verb of a gh invocation: the first word after the command group that
+// is neither a flag nor a flag's value ("view" in `gh -R o/r repo view x`).
+func GHVerb(s *Segment) string {
+	if s.Bin != "gh" || s.Sub == "" {
+		return ""
+	}
+	seenSub, skip := false, false
+	for _, a := range s.Argv[1:] {
+		switch {
+		case skip:
+			skip = false
+		case strings.HasPrefix(a, "-"):
+			skip = ghValueFlags[a]
+		case !seenSub:
+			seenSub = a == s.Sub
+		default:
+			return a
+		}
+	}
+	return ""
+}
+
+// GHReadOnly reports whether a gh invocation only reads (gh repo view, gh pr list,
+// gh run view, ...). The built-in rating of such a call stands over a Registry
+// classification of the whole command group, whose worst case (gh repo delete) would
+// otherwise make every read critical.
+func GHReadOnly(s *Segment) bool {
+	return s.Bin == "gh" && ghReadNouns[s.Sub] && ghReadVerbs[GHVerb(s)]
+}

@@ -12,7 +12,7 @@ import (
 //	conduit:
 //	  gateway:
 //	    policy_file: ""          # the gateway's policy (default: <config dir>/gateway-policy.yaml; missing = baseline)
-//	    critical: ""             # approve (Gatecrasher), ask (Claude Code only) or deny; default approve when Gatecrasher is set, else deny
+//	    critical: ""             # approve (Gatecrasher), record (run and audit), ask (Claude Code only) or deny; default approve when Gatecrasher is set, else deny
 //	    approval_wait: 9m        # how long a critical command waits for the owner inside the agent's call
 //	    registry:
 //	      url: ""                # https://registry.example (snapshot and observations)
@@ -153,9 +153,9 @@ func parseGateway(raw any) (Gateway, error) {
 		return g, fmt.Errorf("conduit.gateway: %w", err)
 	}
 	switch g.Critical {
-	case "", "approve", "ask", "deny":
+	case "", "approve", "record", "ask", "deny":
 	default:
-		return g, fmt.Errorf("conduit.gateway.critical must be approve, ask or deny, got %q", g.Critical)
+		return g, fmt.Errorf("conduit.gateway.critical must be approve, record, ask or deny, got %q", g.Critical)
 	}
 	if g.ApprovalWait != "" {
 		if _, err := time.ParseDuration(g.ApprovalWait); err != nil {
