@@ -19,8 +19,13 @@ func TestGHReadVerbKeepsTheTableRating(t *testing.T) {
 			t.Errorf("%q: %+v %+v", c, p.Segments[0], v[0])
 		}
 	}
-	p := cmdparse.Parse("gh repo delete x")
+	p := cmdparse.Parse("gh repo clone hollis-labs/exo /tmp/w")
 	v := Overlay(p, s, time.Now())
+	if p.Segments[0].Effect != cmdparse.EffectNetwork || v[0].SecretWrite {
+		t.Errorf("gh repo clone: %+v %+v", p.Segments[0], v[0])
+	}
+	p = cmdparse.Parse("gh repo delete x")
+	v = Overlay(p, s, time.Now())
 	if p.Segments[0].Effect != cmdparse.EffectDestructive || !v[0].SecretWrite {
 		t.Errorf("gh repo delete lost its Registry rating: %+v %+v", p.Segments[0], v[0])
 	}
