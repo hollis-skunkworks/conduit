@@ -43,6 +43,12 @@ func TestRecordModeRunsCriticalAndRecordsIt(t *testing.T) {
 	if _, d := s.GateCheck("ls && rm build.log"); d.Action != gateway.Sandbox || d.Split != nil {
 		t.Errorf("compound: %+v", d)
 	}
+	// Cloning into /tmp is elevated (sandboxed, network), not critical.
+	for _, cmd := range []string{"mkdir -p /tmp/w && git clone https://github.com/o/r /tmp/w/r", "gh repo clone o/r /tmp/w"} {
+		if _, d := s.GateCheck(cmd); d.Tier != gateway.Elevated || d.Action != gateway.Sandbox {
+			t.Errorf("%q: %+v", cmd, d)
+		}
+	}
 	// Read-only gh calls are ground, not critical or escalated.
 	for _, cmd := range []string{"gh repo view x", "gh repo list", "gh pr view 3"} {
 		if _, d := s.GateCheck(cmd); d.Tier != gateway.Ground || d.Action != gateway.Allow {

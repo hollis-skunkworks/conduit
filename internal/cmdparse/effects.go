@@ -272,8 +272,8 @@ func classify(s *Segment) Effect {
 	case "env", "printenv":
 		e = EffectRead
 	case "gh":
-		if GHReadOnly(s) {
-			e = EffectRead
+		if ge, ok := GHVerbEffect(s); ok {
+			e = ge
 		}
 	}
 	e = refine(s, e)
@@ -344,6 +344,23 @@ func GHVerb(s *Segment) string {
 		}
 	}
 	return ""
+}
+
+// ghNetworkVerbs copy a repository or gist to the machine: network plus a local write,
+// never destructive (gh repo clone, gh gist clone).
+var ghNetworkVerbs = map[string]bool{"clone": true}
+
+// GHVerbEffect is the built-in, per-verb rating of a gh call when Conduit knows the verb:
+// read for view/list/status/diff/checks, network for clone. It stands over a Registry
+// classification of the whole command group (see GHReadOnly).
+func GHVerbEffect(s *Segment) (Effect, bool) {
+	if GHReadOnly(s) {
+		return EffectRead, true
+	}
+	if s.Bin == "gh" && (s.Sub == "repo" || s.Sub == "gist") && ghNetworkVerbs[GHVerb(s)] {
+		return EffectNetwork, true
+	}
+	return "", false
 }
 
 // GHReadOnly reports whether a gh invocation only reads (gh repo view, gh pr list,
