@@ -11,6 +11,13 @@ section before running the repository release script. No releases are tagged yet
 
 ### Changed
 
+- `conduit.gateway.critical: record`: critical commands run, recorded and audited (gate event marked `critical-recorded`,
+  run record, the tier's sandbox) instead of waiting for the owner; no approval budget in this mode. `approve` stays the default.
+- The built-in deny floor adds: deleting or overwriting under `/srv/data/backups` and `~/.local/share/fleet/releases`,
+  force and mirror pushes, direct pushes to `main`/`master`/`release`, `gh repo delete` and `gh release delete`.
+- Read-only `gh` verbs (`gh repo view`, `gh pr list`, ...) are read, and a Registry classification of the whole command
+  group no longer makes them critical.
+
 - Path provenance (`created_by`) counts only confirmed creations (CW-20261202-0029): a shell command's path that was
   absent at PreToolUse and present after the command succeeded, or a harness write tool's create. A command line alone
   no longer proves a creation; the latest, most specific creation decides. `2>&1` is no longer read as a file named `1`,

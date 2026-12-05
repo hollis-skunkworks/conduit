@@ -64,8 +64,14 @@ const PolicyModeGateway = "gateway"
 // Critical-tier handling.
 const (
 	CriticalApprove = "approve" // hold the run for the owner's approval through Gatecrasher
-	CriticalAsk     = "ask"     // Claude Code only: the harness asks its user (interactive sessions)
-	CriticalDeny    = "deny"    // refuse, and say how to ask for approval
+	// CriticalRecord runs a critical command instead of holding it: it is recorded (gate
+	// event marked critical-recorded, run record) and keeps its tier's sandbox; the hard
+	// floor (policy denies) still never runs, and no approval budget applies. A command
+	// that stays approval-gated in this mode (the dev profile's Keychain/codesign) still
+	// goes to Gatecrasher when it is configured.
+	CriticalRecord = "record"
+	CriticalAsk    = "ask"  // Claude Code only: the harness asks its user (interactive sessions)
+	CriticalDeny   = "deny" // refuse, and say how to ask for approval
 )
 
 // GatewayConfig configures the CLI gateway.
@@ -74,7 +80,7 @@ type GatewayConfig struct {
 	// Snapshot returns the current Registry view, nil when there is none.
 	Snapshot func() *registry.Snapshot
 	Gate     gatecrasher.Client
-	Critical string        // approve (default when Gatecrasher is configured), ask or deny
+	Critical string        // approve (default when Gatecrasher is configured), record, ask or deny
 	Binary   string        // the conduit binary rewrites invoke
 	Wait     time.Duration // how long a critical run waits for the owner inside the agent's call (default 9m)
 	// Advisor attaches messages or narrow rewrites to a decision (nil: none).
@@ -161,6 +167,9 @@ func (s *Service) GateCheck(cmd string) (*cmdparse.Parsed, gateway.Decision) {
 		views := registry.Overlay(p, snap, time.Now())
 		d := g.Policy.Decide(p)
 		out = gateway.Decide(p, d, views)
+		if g.Critical == CriticalRecord {
+			recordCritical(&out)
+		}
 		if g.DevProfile {
 			devProfile(p, &out)
 			devSSH(p, &out, g.DevSSHHosts)
@@ -173,6 +182,31 @@ func (s *Service) GateCheck(cmd string) (*cmdparse.Parsed, gateway.Decision) {
 			Reasons: []string{"deny internal-error: gateway evaluation failed (ref " + ref + ")"}}
 	}
 	return p, out
+}
+
+// CriticalRecordedReason marks a critical decision that record mode lets run: it is in the
+// decision's reasons, so the gate event and the run record carry it.
+const CriticalRecordedReason = "critical-recorded: critical tier, run and audited instead of held for approval (conduit.gateway.critical: record)"
+
+// recordCritical turns a critical approve (or split) decision into a recorded run: the
+// tier stays critical, the sandbox its tier chose stays, and the reasons say why. Deny
+// decisions (the hard floor) are untouched.
+func recordCritical(d *gateway.Decision) {
+	if d.Action != gateway.Approve && d.Action != gateway.Split {
+		return
+	}
+	d.Split = nil
+	if d.Sandbox != "" && d.Sandbox != cmdrun.SandboxNone {
+		d.Action = gateway.Sandbox
+	} else {
+		d.Action, d.Sandbox = gateway.Allow, ""
+	}
+	d.Reasons = append(d.Reasons, CriticalRecordedReason)
+}
+
+// approveRoute reports whether a decision that still needs approval goes to Gatecrasher.
+func (g *GatewayConfig) approveRoute() bool {
+	return (g.Critical == CriticalApprove || g.Critical == CriticalRecord) && g.Gate.Configured()
 }
 
 // GateResult is the gateway's answer to one hooked call.
@@ -254,7 +288,7 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 	}
 	// Protect the owner's queue: a session may ask for only so many approvals in a window.
 	budgetWhy := ""
-	if dec.Action == gateway.Approve {
+	if dec.Action == gateway.Approve && g.Critical != CriticalRecord {
 		if n, err := s.recentApprovals(c, cmd); err == nil && n >= g.maxApprovals() {
 			dec.Action = gateway.Deny
 			dec.Reasons = append(append([]string(nil), dec.Reasons...), BudgetReason)
@@ -288,7 +322,7 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 		fb = append(fb, gateway.Feedback{Rule: "gateway", Severity: gateway.Info, Message: fmt.Sprintf("conduit: %s tier, runs confined in the %s sandbox and is recorded (run linked to gate event %s). If it fails because the sandbox refused a write or the network, say so rather than working around it.", dec.Tier, dec.Sandbox, res.EventID)})
 	case gateway.Approve:
 		switch {
-		case (harnessBoundary || g.QuickApprovals) && g.Critical == CriticalApprove && g.Gate.Configured():
+		case (harnessBoundary || g.QuickApprovals) && g.approveRoute():
 			// The hook runs outside the harness sandbox: file the approval here, answer at
 			// once, and let a re-run after the owner's decision go ahead (in the harness's
 			// sandbox, or for the Conduit boundary through `conduit await <run>`).
@@ -297,7 +331,7 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 			if why2 != "" {
 				fb = append(fb, gateway.Feedback{Rule: "gateway", Severity: gateway.Warn, Message: why2})
 			}
-		case g.Critical == CriticalApprove && g.Gate.Configured():
+		case g.approveRoute():
 			spec.Wait = g.Wait.String()
 			reply.Decision, reply.Rewrite = hooks.DecisionAllow, gateway.Rewrite(spec)
 			fb = append(fb, gateway.Feedback{Rule: "gateway", Severity: gateway.Warn, Message: "conduit: critical tier (" + why + "). The command waits for the owner's approval in Gatecrasher, then runs; if the wait ends first, `conduit await <run>` resumes it."})

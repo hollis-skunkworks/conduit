@@ -128,6 +128,21 @@ observe -dry-run` prints exactly what would be sent.
 The Registry accepts `tool_observe` only from a configured principal, and only for tools it has a record of. Unknown tools
 are reported in the publication result until the Registry registers drafts for them (see Limits).
 
+## Record mode (`critical: record`)
+
+`conduit.gateway.critical: record` runs critical commands instead of holding them for the owner (owner decision,
+overnight 2026-12-05). A critical command keeps its tier (`critical`) and the sandbox its tier chose, is recorded as a
+gate event whose reasons carry `critical-recorded`, and a `conduit run --gateway` of it is approved, not pending. No
+approval budget applies and no compound line is split. Only the hard floor never runs: the built-in denies (`rm -rf /`,
+`mkfs`, `dd` to a device, `curl | sh`), deleting or overwriting anything under `/srv/data/backups` or
+`~/.local/share/fleet/releases`, force and mirror pushes, direct pushes to `main`/`master`/`release`, `gh repo delete`
+and `gh release delete`, plus the policy file's deny rules. Under `sandbox.dev_profile`, Keychain and codesigning
+commands stay approval-gated through Gatecrasher. `approve` stays the default.
+
+Read-only `gh` verbs (`view`, `list`, `status`, `diff`, `checks` of `pr`, `issue`, `repo`, `run`, `release`, `workflow`)
+are rated read by the built-in tables, and that rating stands over a Registry classification of the whole command group
+(the Registry rates `tool:cli/gh/repo` by its worst case, `gh repo delete`).
+
 ## Approvals (critical tier)
 
 **Request context for the policy engine** (`request-context/v1`, the shape the Gatecrasher policy-engine builder proposed
@@ -215,7 +230,7 @@ They carry aggregate-safe columns only: no command text, no directories, no argu
 conduit:
   gateway:
     policy_file: /srv/agent/.config/conduit/gateway-policy.yaml   # missing = the baseline (no rules)
-    critical: approve          # approve | ask (Claude Code only) | deny
+    critical: approve          # approve | record | ask (Claude Code only) | deny
     approval_wait: 9m
     registry:
       url: https://registry.example.org
