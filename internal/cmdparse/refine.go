@@ -193,7 +193,7 @@ var sedSubs = func() []*regexp.Regexp {
 // no in-place edit, no script file, and no w, W, e or r commands or flags.
 func safeSed(s *Segment) bool {
 	script := ""
-	for i, a := range s.Argv[1:] {
+	for i, a := range s.Args() {
 		if strings.HasPrefix(a, "-") && a != "-" {
 			switch a {
 			case "-n", "-E", "-r", "--quiet", "--silent", "--regexp-extended", "--posix":
@@ -228,7 +228,7 @@ var awkSafe = regexp.MustCompile(`^[A-Za-z0-9_$ ,.{}()+\-*/%"'=<!~:;\[\]]*$`)
 // safeAwk allows the common report one-liner and nothing that can write, pipe
 // or call out: no output redirection, no system, getline or close, no -f file.
 func safeAwk(s *Segment) bool {
-	args := s.Argv[1:]
+	args := s.Args()
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if s.DynArg[1+i] {

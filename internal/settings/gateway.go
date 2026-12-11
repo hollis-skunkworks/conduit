@@ -31,6 +31,8 @@ import (
 //	      timeout: 20s           # each exchange a hook makes; an unreachable Gatecrasher refuses the command
 //	    quick_approvals: false   # never hold a critical call long: file the approval, refuse with its id, run on a re-run once decided
 //	    approval_hold: 2s        # with quick_approvals: how long the hook waits for the decision inside the call (Codex: always 2s)
+//	    max_active: 50           # runs one principal may hold pending, approved or running at once
+//	    approval_ttl: 15m        # a pending run expires after this; an approved run not executed within it expires too
 //	    forward:                 # another machine's hooks (the owner's manual sessions) send their records to the hub
 //	      url: ""                # https://conduit.example (the Conduit that keeps the records)
 //	      key_file: ""           # a Conduit API key with conduit.ingest (0600)
@@ -60,6 +62,10 @@ type Gateway struct {
 	// ApprovalHold is how long a quick-approval hook waits for the decision inside the call (default 2s).
 	ApprovalHold string         `json:"approval_hold"`
 	Forward      GatewayForward `json:"forward"`
+	// MaxActive caps the runs one principal holds pending, approved or running (default 50).
+	MaxActive int `json:"max_active"`
+	// ApprovalTTL is how long a pending run waits, and an approved run may wait to be executed (default 15m).
+	ApprovalTTL string `json:"approval_ttl"`
 }
 
 // GatewayForward sends this machine's gateway records to another Conduit.
@@ -162,12 +168,15 @@ func parseGateway(raw any) (Gateway, error) {
 			return g, fmt.Errorf("conduit.gateway.approval_wait: %w", err)
 		}
 	}
-	for name, v := range map[string]string{"registry.max_age": g.Registry.MaxAge, "approval_hold": g.ApprovalHold, "gatecrasher.timeout": g.Gatecrasher.Timeout, "forward.timeout": g.Forward.Timeout} {
+	for name, v := range map[string]string{"registry.max_age": g.Registry.MaxAge, "approval_hold": g.ApprovalHold, "gatecrasher.timeout": g.Gatecrasher.Timeout, "forward.timeout": g.Forward.Timeout, "approval_ttl": g.ApprovalTTL} {
 		if v != "" {
 			if d, err := time.ParseDuration(v); err != nil || d <= 0 {
 				return g, fmt.Errorf("conduit.gateway.%s: a positive duration, got %q", name, v)
 			}
 		}
+	}
+	if g.MaxActive < 0 {
+		return g, fmt.Errorf("conduit.gateway.max_active: must be positive, got %d", g.MaxActive)
 	}
 	if (g.Forward.URL == "") != (g.Forward.Node == "") {
 		return g, fmt.Errorf("conduit.gateway.forward needs both url and node")

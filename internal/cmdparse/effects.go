@@ -245,7 +245,7 @@ func classify(s *Segment) Effect {
 		}
 	case "awk":
 		// awk can shell out and write; keep it read unless system()/redirects appear in the program.
-		for _, a := range s.Argv[1:] {
+		for _, a := range s.Args() {
 			if strings.Contains(a, "system(") || strings.Contains(a, "| \"") || strings.Contains(a, "> \"") {
 				e = EffectExec
 			}
@@ -284,7 +284,7 @@ func classify(s *Segment) Effect {
 }
 
 func hasWord(s *Segment, w string) bool {
-	for _, a := range s.Argv[1:] {
+	for _, a := range s.Args() {
 		if a == w {
 			return true
 		}
@@ -296,7 +296,7 @@ func hasWord(s *Segment, w string) bool {
 func positional(s *Segment) []string {
 	var out []string
 	skippedSub := s.Sub == ""
-	for _, a := range s.Argv[1:] {
+	for _, a := range s.Args() {
 		if strings.HasPrefix(a, "-") {
 			continue
 		}
@@ -331,7 +331,7 @@ func GHVerb(s *Segment) string {
 		return ""
 	}
 	seenSub, skip := false, false
-	for _, a := range s.Argv[1:] {
+	for _, a := range s.Args() {
 		switch {
 		case skip:
 			skip = false

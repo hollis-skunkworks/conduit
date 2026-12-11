@@ -53,7 +53,7 @@ func gatewayOption(g settings.Gateway, dirs appdirs.Dirs, getenv func(string) st
 	if g.Forward.URL != "" {
 		fwd = &service.Forwarder{URL: g.Forward.URL, KeyFile: g.Forward.KeyFile, Node: g.Forward.Node, Timeout: settings.Duration(g.Forward.Timeout, 10*time.Second)}
 	}
-	return service.WithGateway(service.GatewayConfig{
+	gw := service.WithGateway(service.GatewayConfig{
 		Policy:   pol,
 		Snapshot: service.SnapshotLoader(snapFile),
 		Gate: gatecrasher.Client{URL: g.Gatecrasher.URL, KeyFile: g.Gatecrasher.KeyFile, Source: g.Gatecrasher.Source, OwnerSub: g.Gatecrasher.OwnerSub,
@@ -63,7 +63,16 @@ func gatewayOption(g settings.Gateway, dirs appdirs.Dirs, getenv func(string) st
 		Observe: g.Registry.Observe, ObserveGateway: g.Registry.ObserveGatewayFields, ObserveWindow: g.Registry.Window(),
 		Forward: fwd, QuickApprovals: g.QuickApprovals, ApprovalHold: settings.Duration(g.ApprovalHold, 0), DevProfile: g.Sandbox.DevProfile, Escalate: g.Sandbox.Escalate, DevSSHHosts: g.Sandbox.DevSSHHosts,
 		HookFailuresFile: filepath.Join(dirs.Data, "hook-failures.jsonl"), GateTimeout: settings.Duration(g.Gatecrasher.Timeout, 20*time.Second),
-	}), nil
+	})
+	return func(s *service.Service) {
+		gw(s)
+		if g.MaxActive > 0 {
+			service.WithMaxActive(g.MaxActive)(s)
+		}
+		if g.ApprovalTTL != "" {
+			service.WithApprovalTTL(settings.Duration(g.ApprovalTTL, 15*time.Minute))(s)
+		}
+	}, nil
 }
 
 // selfBinary is the path a rewrite should invoke: the path this process was

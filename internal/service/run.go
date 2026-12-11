@@ -175,10 +175,11 @@ func (s *Service) submit(ctx context.Context, rq RunRequest, rb *runbook.Runbook
 	if rq.Timeout < 0 || rq.Timeout > MaxTimeout {
 		return nil, fmt.Errorf("%w: timeout must be between 0 and %s", ErrBadRequest, MaxTimeout)
 	}
+	_, _ = s.expireWindow(time.Now()) // dead runs never hold a slot, with or without a reaper
 	if n, err := s.store.CountActive(principal); err != nil {
 		return nil, err
 	} else if n >= s.maxActive {
-		return nil, fmt.Errorf("%w (%d active, limit %d)", ErrTooMany, n, s.maxActive)
+		return nil, fmt.Errorf("%w (%d active, limit %d; list them with `conduit runs active`, clear stale ones with `conduit runs purge --stale`)", ErrTooMany, n, s.maxActive)
 	}
 
 	pj, _ := json.Marshal(parsed)

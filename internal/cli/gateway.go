@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hollis-labs/libs/core/panics"
+	hooks "github.com/hollis-labs/libs/harness/core/interception/hooks"
+
 	"github.com/hollis-labs/tools/conduit/internal/cmdparse"
 	"github.com/hollis-labs/tools/conduit/internal/gateway"
 	"github.com/hollis-labs/tools/conduit/internal/service"
@@ -18,8 +21,9 @@ import (
 const MaxHookInput = 4 << 20
 
 // hook is `conduit hook <harness>`: one PreToolUse call on stdin, the harness's
-// native reply on stdout. Anything that goes wrong blocks the call (exit 2 with
-// the reason on stderr), which every supported harness treats as a deny.
+// native reply on stdout. A failure to read or decode the call blocks it (exit 2 with
+// the reason on stderr, a deny in every supported harness); an internal error while
+// deciding falls back to ask, so a Conduit bug never silently blocks a command.
 func (c *cmd) hook(args []string) int {
 	if len(args) > 0 && args[0] == "install" {
 		return c.hookInstall(args[1:])
@@ -63,7 +67,28 @@ func (c *cmd) hook(args []string) int {
 	}
 	call.Boundary = boundary
 	call.Seat, call.Role, call.AgentLabel = os.Getenv("CONDUIT_SEAT"), os.Getenv("CONDUIT_ROLE"), os.Getenv("CONDUIT_AGENT")
-	res, err := c.svc.Gate(c.ctx, call)
+	var res *service.GateResult
+	perr := panics.Call("cli hook gate", func() error {
+		var gerr error
+		res, gerr = gateCall(c, call)
+		return gerr
+	})
+	if ref, ok := panics.Ref(perr); ok {
+		// A bug in Conduit must not block the agent's command outright: record it and hand the
+		// decision to the person at the harness (ask). A post-tool event has nothing to decide.
+		noteHookFailure(service.HookFailClosed, args[0], "internal error (ref "+ref+"); fell back to ask")
+		if call.IsPost() {
+			return ExitOK
+		}
+		out, eerr := call.Encode(gateway.Reply{Decision: hooks.DecisionAsk,
+			Reason: "conduit could not evaluate this command (internal error, ref " + ref + "; details: conduit panics show " + ref + "). Approve it here if it is what you meant to run."})
+		if eerr != nil {
+			return block(eerr.Error())
+		}
+		_, _ = c.out.Write(append(out, '\n'))
+		return ExitOK
+	}
+	err = perr
 	if err != nil {
 		if call.IsPost() {
 			fmt.Fprintf(c.err, "conduit gateway: could not record the outcome: %v\n", err)
@@ -88,6 +113,9 @@ func (c *cmd) hook(args []string) int {
 	}
 	return ExitOK
 }
+
+// gateCall is the hook's decision call; tests replace it to simulate an internal error.
+var gateCall = func(c *cmd, call *gateway.Call) (*service.GateResult, error) { return c.svc.Gate(c.ctx, call) }
 
 // hookInstall prints the settings a harness needs to send its shell calls here.
 func (c *cmd) hookInstall(args []string) int {

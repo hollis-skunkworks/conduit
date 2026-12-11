@@ -206,8 +206,18 @@ func Decide(p *cmdparse.Parsed, d policy.Decision, views []registry.SegmentView)
 		}
 	case Elevated:
 		out.Action, out.Sandbox = Sandbox, profile
+		if d.Sandbox == cmdrun.SandboxNone {
+			// every top-level program has an operator rule running it unconfined (ssh-owner):
+			// a sandbox would only break it (ssh cannot reach ~/.ssh); still recorded
+			out.Action, out.Sandbox = Allow, ""
+		}
 	case Critical:
 		out.Action, out.Sandbox = Approve, profile
+		if d.Sandbox == cmdrun.SandboxNone {
+			// the operator's rules run every top-level program here unconfined (ssh-owner):
+			// once approved it runs that way, so one approval is enough
+			out.Sandbox = cmdrun.SandboxNone
+		}
 		out.Split = splitStatements(out.Segments)
 	}
 	return out

@@ -35,7 +35,7 @@ var (
 // the tree only reads an existing one.
 var (
 	stateless = []string{"check", "parse", "runbooks", "init", "paths", "approve", "reject", "gate", "effects"}
-	writers   = []string{"run", "cancel", "reap", "hook", "await", "registry"}
+	writers   = []string{"run", "cancel", "runs", "reap", "hook", "await", "registry"}
 )
 
 // plan decides, from the command line, which modules to start and what may be created. Only `serve`, `migrate-legacy`,

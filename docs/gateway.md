@@ -327,6 +327,8 @@ conduit:
     critical: approve
     quick_approvals: true          # file the approval, wait approval_hold for the decision, else answer "pending"
     approval_hold: 45s             # within the harness's hook timeout (600 s); Codex always 2 s
+    max_active: 50                 # runs one principal holds pending, approved or running at once
+    approval_ttl: 15m              # pending runs expire after this; approved runs not executed within it expire too
     registry:
       max_age: 24h                 # keep applying the last pulled snapshot while the hub is away
     gatecrasher:
@@ -572,3 +574,20 @@ each command as its own run, so the per-command tier and sandbox apply, rather t
 - Registry argument `pattern` rules are not evaluated yet. A rule with an argument condition never applies, so it cannot loosen
   anything.
 - A Registry classification is bound to the record's definition hash, not to the local binary's help output.
+
+## Run slots
+
+Each principal may hold `max_active` runs (default 50) that are pending approval, approved and not yet run, or
+running. Before a new run is counted, Conduit expires pending runs older than `approval_ttl` and approved runs not
+executed within it, so dead runs never hold a slot, whether or not `conduit serve` (and its reaper) is running.
+
+To see and clear slots by hand, also at the limit:
+
+```
+conduit runs active                  # id, state, age, principal, command
+conduit runs purge --stale           # pending/approved runs older than 10m (--older-than to change)
+conduit runs purge --all-pending
+conduit runs purge <run> [<run>...]
+```
+
+A purged run moves to `cancelled` with `approval: purged:<who>`. A running run is stopped with `conduit cancel <run>`.
