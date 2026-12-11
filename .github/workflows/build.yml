@@ -123,11 +123,10 @@ jobs:
         run: go test -count=1 -v -run 'TestSRT|TestGatewayRunConfines|TestCriticalRunWaits' ./internal/cmdrun/ ./internal/service/
   artifact:
     needs: check
-    uses: hollis-labs/substrate/.github/workflows/go-app-build.yml@f516516ec6d1767daab29bc162781f294c2bc981
+    uses: hollis-labs/substrate/.github/workflows/go-app-build.yml@19a90fcccc4a5a0add9458e86e0841806b389e3d
     with:
       app: conduit
       main_pkg: ./cmd/conduit
-      build_runner: '"ubuntu-latest"'
       version: v0.0.0-ci.${{ github.run_number }}
       targets: '["linux/amd64", "darwin/arm64", "darwin/amd64"]'
       # Full race/lint/integration checks already passed in the required check job.
