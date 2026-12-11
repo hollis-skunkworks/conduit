@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/hollis-labs/tools/conduit/internal/gatecrasher"
 	"github.com/hollis-labs/tools/conduit/internal/store"
 )
 
@@ -138,4 +142,159 @@ func (s *Service) Purge(ctx context.Context, sel PurgeSelect, now time.Time) (Pu
 		rep.Purged = append(rep.Purged, r.ID)
 	}
 	return rep, nil
+}
+
+// Run-slot reports (CW-20261211-0002): every gateway, hook-only ones included, tells
+// Gatecrasher which runs hold its slots, over the producer key it already holds, and applies
+// the purges the owner asked for there. A forwarding machine reports from `conduit sync`
+// (its timer), `conduit serve` from its minute loop. Nothing listens on the gateway: an order
+// waits in Gatecrasher until the next report picks it up.
+
+// maxReportedRuns bounds one report.
+const maxReportedRuns = 500
+
+var purgeBy = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@/-]{0,99}$`)
+
+// RunSlotsResult says what one report did.
+type RunSlotsResult struct {
+	Node   string `json:"node"`
+	Active int    `json:"active"`
+	Orders int    `json:"orders"`
+	Purged int    `json:"purged"`
+	Error  string `json:"error,omitempty"`
+}
+
+// runSlotNode names this machine in reports: gatecrasher.node, else forward.node, else the
+// host name.
+func (s *Service) runSlotNode() string {
+	g := s.gateway()
+	for _, n := range []string{g.Node, nodeOf(g.Forward)} {
+		if nodeName.MatchString(n) {
+			return n
+		}
+	}
+	h, _ := os.Hostname()
+	h = strings.ToLower(strings.SplitN(h, ".", 2)[0])
+	if nodeName.MatchString(h) {
+		return h
+	}
+	return "conduit"
+}
+
+func nodeOf(f *Forwarder) string {
+	if f == nil {
+		return ""
+	}
+	return f.Node
+}
+
+// ReportRunSlots reports this machine's active runs to Gatecrasher, applies the purge orders
+// it answers with, and reports again with their results and the runs that are left.
+func (s *Service) ReportRunSlots(ctx context.Context, now time.Time) (RunSlotsResult, error) {
+	res := RunSlotsResult{Node: s.runSlotNode()}
+	g := s.gateway()
+	if s.store == nil || !g.Gate.Configured() {
+		return res, errors.New("gatecrasher is not configured (conduit.gateway.gatecrasher)")
+	}
+	if _, err := s.expireWindow(now); err != nil {
+		return res, err
+	}
+	var results []gatecrasher.PurgeResult
+	for round := range 2 {
+		rep, err := s.runSlotReport(res.Node, now, results)
+		if err != nil {
+			return res, err
+		}
+		res.Active = len(rep.Runs)
+		gt := g.GateTimeout
+		if gt <= 0 {
+			gt = 20 * time.Second
+		}
+		tctx, cancel := context.WithTimeout(ctx, gt)
+		ans, err := g.Gate.ReportRunSlots(tctx, rep)
+		cancel()
+		if err != nil {
+			return res, err
+		}
+		if round == 1 || len(ans.Purges) == 0 {
+			break
+		}
+		results = results[:0]
+		for _, o := range ans.Purges {
+			r := s.applyPurgeOrder(ctx, o, now)
+			res.Orders++
+			res.Purged += len(r.Purged)
+			results = append(results, r)
+		}
+	}
+	return res, nil
+}
+
+func (s *Service) runSlotReport(node string, now time.Time, results []gatecrasher.PurgeResult) (gatecrasher.RunSlotReport, error) {
+	rep := gatecrasher.RunSlotReport{Node: node, At: now.UTC(), MaxActive: s.maxActive, ApprovalTTLSeconds: int64(s.approvalTTL / time.Second),
+		Runs: []gatecrasher.RunSlot{}, Results: results}
+	runs, err := s.ActiveRuns("")
+	if err != nil {
+		return rep, err
+	}
+	for _, r := range runs {
+		if len(rep.Runs) == maxReportedRuns {
+			break
+		}
+		rep.Runs = append(rep.Runs, gatecrasher.RunSlot{ID: r.ID, Principal: s.text(r.Principal, 200), State: r.State,
+			CreatedAt: r.CreatedAt.UTC(), Command: s.text(strings.ReplaceAll(r.Command, "\n", " "), 300)})
+	}
+	return rep, nil
+}
+
+// applyPurgeOrder runs one order through Purge, recorded as purged by the owner who asked.
+func (s *Service) applyPurgeOrder(ctx context.Context, o gatecrasher.PurgeOrder, now time.Time) gatecrasher.PurgeResult {
+	out := gatecrasher.PurgeResult{ID: o.ID, Purged: []string{}}
+	by := "gatecrasher"
+	if purgeBy.MatchString(o.By) {
+		by = o.By
+	}
+	sel := PurgeSelect{IDs: o.RunIDs, Stale: o.Stale, OlderThan: time.Duration(o.OlderThanSeconds) * time.Second, AllPending: o.AllPending, Principal: o.Principal}
+	for _, id := range sel.IDs {
+		if len(id) < 8 { // whole ids only: a short prefix could match another run
+			out.Error = "run ids must be whole"
+			return out
+		}
+	}
+	rep, err := s.Purge(As(ctx, by), sel, now)
+	if err != nil {
+		out.Error = s.text(err.Error(), 200)
+		return out
+	}
+	out.Purged = append(out.Purged, rep.Purged...)
+	if len(rep.Skipped) > 0 {
+		out.Skipped = rep.Skipped
+	}
+	return out
+}
+
+// RunRunSlotLoop reports run slots every minute until ctx ends, for `conduit serve`. A
+// forwarding machine reports from `conduit sync` instead, so this does nothing there.
+func (s *Service) RunRunSlotLoop(ctx context.Context, logf func(string, ...any)) {
+	if s.forwarding() || !s.gateway().Gate.Configured() || s.store == nil {
+		return
+	}
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	failing := false
+	for {
+		res, err := s.ReportRunSlots(ctx, time.Now())
+		switch {
+		case err != nil && !failing && logf != nil:
+			logf("conduit: run-slot report failed: %v", err)
+		case err == nil && res.Purged > 0 && logf != nil:
+			logf("conduit: purged %d run(s) on %d Gatecrasher order(s)", res.Purged, res.Orders)
+		}
+		failing = err != nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }

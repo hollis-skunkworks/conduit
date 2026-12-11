@@ -201,6 +201,8 @@ type SyncResult struct {
 	PushError   string `json:"push_error,omitempty"`
 	FetchError  string `json:"snapshot_error,omitempty"`
 	Unreachable bool   `json:"unreachable,omitempty"`
+	// RunSlots is the run-slot report to Gatecrasher (when it is configured).
+	RunSlots *RunSlotsResult `json:"run_slots,omitempty"`
 }
 
 // Sync forwards what is queued (and run states that changed) to the configured
@@ -268,6 +270,14 @@ func (s *Service) Sync(ctx context.Context) (SyncResult, error) {
 		} else {
 			res.Snapshot = at
 		}
+	}
+	// The runs holding this machine's slots, for Gatecrasher's view, and the purges asked there.
+	if s.gw.Gate.Configured() {
+		rs, err := s.ReportRunSlots(ctx, time.Now())
+		if err != nil {
+			rs.Error = s.text(err.Error(), 300)
+		}
+		res.RunSlots = &rs
 	}
 	return res, nil
 }

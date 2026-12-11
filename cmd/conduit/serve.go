@@ -69,6 +69,7 @@ func serve(ctx context.Context, app *module.App, svc *service.Service) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { srv.Run(background) })
 	wg.Go(func() { svc.RunRegistryLoop(background, func(f string, a ...any) { slog.Warn(fmt.Sprintf(f, a...)) }) })
+	wg.Go(func() { svc.RunRunSlotLoop(background, func(f string, a ...any) { slog.Warn(fmt.Sprintf(f, a...)) }) })
 	serveErr := httphost.Serve(ctx, app, handler, httphost.ServeOptions{
 		Ready: func(addr net.Addr) {
 			slog.Info("conduit listening", "addr", addr.String(), "commands confined to", roots)

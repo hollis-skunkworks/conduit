@@ -28,6 +28,10 @@ section before running the repository release script. No releases are tagged yet
   `conduit runs purge <run>... | -stale [-older-than 10m] | -all-pending` cancels pending and approved runs and records
   `purged:<who>` on each. Both work when the principal is at its limit, and pass through the hook like `conduit pending`.
 - `conduit.gateway.max_active` (default 50) and `conduit.gateway.approval_ttl` (default 15m).
+- Run slots in Gatecrasher: `conduit sync` (forwarding machines) and `conduit serve` (every minute) report the runs
+  holding slots to Gatecrasher (`POST /api/gate/v1/runslots/report`, the existing producer key) and apply the purge
+  orders the owner gave in Gatecrasher's Active runs view, recorded as `purged:gatecrasher:<user>`. New optional
+  `conduit.gateway.gatecrasher.node` (default: `forward.node`, else the host name). See docs/gateway.md, "Run slots".
 
 ### Changed
 

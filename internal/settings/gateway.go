@@ -98,6 +98,9 @@ type GatewayGate struct {
 	// graduated it in Gatecrasher.
 	AcceptPolicies []string `json:"accept_policies"`
 	Timeout        string   `json:"timeout"`
+	// Node names this machine in Gatecrasher's run-slot view (default: forward.node, else the
+	// host name).
+	Node string `json:"node"`
 }
 
 // GatewaySandbox selects the sandbox backend.
