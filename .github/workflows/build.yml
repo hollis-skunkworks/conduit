@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, build]
     timeout-minutes: 20
     env:
       GOWORK: 'off'
@@ -54,7 +54,7 @@ jobs:
   darwin:
     # macOS: build, the whole suite, and the srt sandbox proof (internal/cmdrun/srt_test.go, internal/service
     # gateway tests), with srt required so a missing sandbox fails instead of skipping.
-    runs-on: macos-latest
+    runs-on: [self-hosted, mac]
     timeout-minutes: 25
     env:
       GOWORK: 'off'
@@ -80,7 +80,8 @@ jobs:
       - name: Tests
         run: go test -count=1 -timeout=12m ./...
       - name: srt TLS and violation diagnostics (informational)
-        if: always()
+        # Hosted runners only: it pokes at ~/.ssh and $HOME on purpose, which on a self-hosted Mac is the owner's laptop.
+        if: always() && runner.environment == 'github-hosted'
         continue-on-error: true
         shell: bash
         run: |
@@ -122,11 +123,10 @@ jobs:
         run: go test -count=1 -v -run 'TestSRT|TestGatewayRunConfines|TestCriticalRunWaits' ./internal/cmdrun/ ./internal/service/
   artifact:
     needs: check
-    uses: hollis-labs/substrate/.github/workflows/go-app-build.yml@f516516ec6d1767daab29bc162781f294c2bc981
+    uses: hollis-labs/substrate/.github/workflows/go-app-build.yml@19a90fcccc4a5a0add9458e86e0841806b389e3d
     with:
       app: conduit
       main_pkg: ./cmd/conduit
-      build_runner: '"ubuntu-latest"'
       version: v0.0.0-ci.${{ github.run_number }}
       targets: '["linux/amd64", "darwin/arm64", "darwin/amd64"]'
       # Full race/lint/integration checks already passed in the required check job.
