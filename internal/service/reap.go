@@ -68,28 +68,10 @@ func (s *Service) ReapStale(now time.Time, staleAfter time.Duration) (ReapReport
 		})
 	}
 
-	cutoff := now.Add(-s.approvalTTL)
-	approved, err := s.store.ApprovedBefore(cutoff)
+	n, err := s.expireWindow(now)
+	rep.Expired += n
 	if err != nil {
 		return rep, err
-	}
-	for _, r := range approved {
-		if moved, terr := s.store.Transition(r.ID, store.StateApproved, store.StateExpired); terr == nil && moved {
-			_ = s.store.UpdateRun(r.ID, store.StateExpired, "", now)
-			rep.Expired++
-		}
-	}
-	pending, err := s.store.ListRuns(store.Filter{State: store.StatePending, Limit: 1000})
-	if err != nil {
-		return rep, err
-	}
-	for _, r := range pending {
-		if r.CreatedAt.Before(cutoff) {
-			if moved, terr := s.store.Transition(r.ID, store.StatePending, store.StateExpired); terr == nil && moved {
-				_ = s.store.UpdateRun(r.ID, store.StateExpired, "", now)
-				rep.Expired++
-			}
-		}
 	}
 	return rep, nil
 }

@@ -260,7 +260,7 @@ func (w *walker) unwrapInner(seg *Segment) {
 // shellDashC finds the script string of `sh -c script`. ok is false when the
 // invocation has no -c (a script file or an interactive shell).
 func shellDashC(seg *Segment) (script string, ok, dynamic bool) {
-	args := seg.Argv[1:]
+	args := seg.Args()
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "--") {
@@ -287,7 +287,7 @@ var sshValueFlags = map[string]bool{
 
 // sshRemote returns the remote command of `ssh [opts] host cmd...`.
 func sshRemote(seg *Segment) (cmd string, interactive bool) {
-	args := seg.Argv[1:]
+	args := seg.Args()
 	i := 0
 	for i < len(args) {
 		a := args[i]
@@ -318,7 +318,7 @@ var xargsBoolFlags = set("-0", "-r", "-t", "-p", "-x", "-o", "--null", "--no-run
 // xargsCommand returns the command xargs will run. ok is false when an option is
 // not one we know (the command word cannot then be located reliably).
 func xargsCommand(seg *Segment) (cmd []string, ok bool) {
-	args := seg.Argv[1:]
+	args := seg.Args()
 	i := 0
 	for i < len(args) {
 		a := args[i]

@@ -47,6 +47,10 @@ const usage = `conduit — governed command runtime
   conduit pending               runs waiting for a signed-in person's approval
   conduit approve|reject --server URL --user NAME <run>
                               sign in as a person (password from the terminal only) and approve or reject a pending run
+  conduit runs active [-principal P] [-json]
+                              the runs holding run slots (pending, approved, running); works at the limit
+  conduit runs purge <run>... | -stale [-older-than 10m] | -all-pending
+                              cancel pending/approved runs to free their slots (recorded as purged:<you>)
   conduit cancel <run>
   conduit runbooks              named operations: fixed argv, typed parameters
   conduit serve                 HTTP API and /mcp (identity keys, scoped)
@@ -119,6 +123,8 @@ func (c *cmd) dispatch(args []string) int {
 		code = c.initShell(args[1:])
 	case "pending":
 		code = c.pending()
+	case "runs":
+		code = c.runsCmd(args[1:])
 	case "cancel":
 		code = c.cancel(args[1:])
 	case "approve", "reject":

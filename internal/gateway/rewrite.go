@@ -156,9 +156,9 @@ func shellJoin(words []string) string {
 // conduitPassThrough are the conduit subcommands the hook lets through unconfined: await
 // only executes a run the owner approved, in the sandbox it was approved with (confining
 // it again would nest sandboxes); the others only read Conduit's own records.
-var conduitPassThrough = map[string]bool{"await": true, "show": true, "recall": true, "ls": true, "pending": true, "paths": true, "gate": true}
+var conduitPassThrough = map[string]bool{"await": true, "show": true, "recall": true, "ls": true, "pending": true, "paths": true, "gate": true, "runs": true}
 
-// IsAwait recognizes a plain `<binary> await|show|recall|ls|pending|paths|gate ...` of this
+// IsAwait recognizes a plain `<binary> await|show|recall|ls|pending|paths|gate|runs ...` of this
 // conduit (binary is its absolute path; never a program that is merely named conduit),
 // also when the binary is written with $HOME, ${HOME} or ~ and when SUBSTRATE_CONFIG or
 // CONDUIT_DATA_DIR are assigned in front. The arguments after the subcommand must be static.

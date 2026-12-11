@@ -506,3 +506,12 @@ func envSensitive(name string) bool {
 func embedsSubstitution(s string) bool {
 	return strings.Contains(s, "$(") || strings.Contains(s, "`") || strings.Contains(s, "@P}") || strings.Contains(s, "${")
 }
+
+// Args is Argv without the program word. It is nil for a segment with no argv, such as an
+// opaque compound command (for, while, if, a subshell), so callers never slice an empty Argv.
+func (s *Segment) Args() []string {
+	if len(s.Argv) < 2 {
+		return nil
+	}
+	return s.Argv[1:]
+}

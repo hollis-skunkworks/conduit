@@ -82,7 +82,7 @@ func builtinDeny(c *cmdparse.Parsed, i int, s *cmdparse.Segment) (Verdict, strin
 			}
 		}
 	case "dd":
-		for _, a := range s.Argv[1:] {
+		for _, a := range s.Args() {
 			if strings.HasPrefix(a, "of=/dev/") {
 				return Deny, "deny-dd-device", "dd to a block device: " + a, true
 			}
@@ -258,7 +258,7 @@ func protectedDeny(s *cmdparse.Segment) (Verdict, string, string, bool) {
 			}
 		}
 	case "dd":
-		for _, a := range s.Argv[1:] {
+		for _, a := range s.Args() {
 			if v, ok := strings.CutPrefix(a, "of="); ok && protectedPath(v) {
 				return deny(v)
 			}

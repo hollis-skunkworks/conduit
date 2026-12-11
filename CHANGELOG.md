@@ -9,6 +9,26 @@ section before running the repository release script. No releases are tagged yet
 
 ## Unreleased
 
+### Fixed
+
+- The cli hook no longer panics on compound commands (`for`/`while`/`if` loops, alone or inside `ssh '...'`):
+  segments with no argv were sliced with `Argv[1:]` ("slice bounds out of range [1:0]"), which blocked the command.
+  `Segment.Args()` is nil-safe and every caller uses it. An internal error while deciding a call is now recorded and
+  answered with **ask**, so a Conduit bug never blocks a command outright (CW-20261211-0002).
+- An approved critical command keeps its rule's `sandbox: none` (e.g. `{bin: ssh, sandbox: none}` with a remote
+  `sudo`): it runs unconfined after one approval, instead of failing in the dev sandbox and needing a second approval.
+  This applies only when every top-level command of the line matches a `sandbox: none` rule. An elevated line under
+  such rules (e.g. `ssh host 'for ...'` with no sudo) runs unconfined and recorded instead of in the dev sandbox.
+- Dead runs no longer fill a principal's run slots: pending runs past `approval_ttl`, and approved runs not executed
+  within it, are expired before the active-run count is checked, with or without the `serve` reaper.
+
+### Added
+
+- `conduit runs active [-principal P] [-json]` lists the runs holding run slots (pending, approved, running);
+  `conduit runs purge <run>... | -stale [-older-than 10m] | -all-pending` cancels pending and approved runs and records
+  `purged:<who>` on each. Both work when the principal is at its limit, and pass through the hook like `conduit pending`.
+- `conduit.gateway.max_active` (default 50) and `conduit.gateway.approval_ttl` (default 15m).
+
 ### Changed
 
 - `conduit.gateway.critical: record`: critical commands run, recorded and audited (gate event marked `critical-recorded`,

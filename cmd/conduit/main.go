@@ -228,6 +228,7 @@ var forwarded = []struct{ name, short string }{
 	{"init", "Shell integration for bash or zsh"},
 	{"pending", "Runs waiting for approval"},
 	{"cancel", "Cancel a run"},
+	{"runs", "Runs holding run slots: `runs active` lists them, `runs purge` clears stale ones (works at the limit)"},
 	{"approve", "Approve a pending run on a server, signed in as a person (password from the terminal)"},
 	{"reject", "Reject a pending run on a server, signed in as a person (password from the terminal)"},
 	{"runbooks", "Named operations: fixed argv, typed parameters"},

@@ -80,7 +80,7 @@ type Decision struct {
 	Verdict Verdict         `json:"verdict"`
 	Reasons []Reason        `json:"reasons"`
 	Effect  cmdparse.Effect `json:"effect"`
-	Sandbox string          `json:"sandbox,omitempty"` // strongest sandbox obligation of any matching rule
+	Sandbox string          `json:"sandbox,omitempty"` // strongest sandbox obligation of any matching rule; "none" when every top-level command matches a sandbox: none rule
 }
 
 // Reason ties a verdict to the segment and rule that produced it.
@@ -116,17 +116,30 @@ func (p *Policy) Decide(c *cmdparse.Parsed) Decision {
 		return d
 	}
 
+	// unconfined: every top-level command matches a rule that says sandbox: none. Nested
+	// segments (an ssh remote command, a substitution) belong to the top-level command
+	// that runs them, so the owner's rule for that program covers them.
+	unconfined, sawTop := true, false
 	for i := range c.Segments {
 		s := &c.Segments[i]
+		none := false
 		for _, r := range p.Rules {
 			if r.Sandbox != "" && r.matches(s) {
 				d.Sandbox = cmdrun.Stricter(d.Sandbox, r.Sandbox)
+				none = none || r.Sandbox == cmdrun.SandboxNone
 			}
+		}
+		if s.Depth == 0 {
+			sawTop = true
+			unconfined = unconfined && none
 		}
 		v, rule, why := p.segment(c, i, s)
 		if v != Allow || rule != "" {
 			add(s.Raw, rule, why, v)
 		}
+	}
+	if sawTop && unconfined && d.Sandbox == "" {
+		d.Sandbox = cmdrun.SandboxNone // explicit: an approved run of this line runs unconfined
 	}
 	if len(d.Reasons) == 0 {
 		d.Reasons = append(d.Reasons, Reason{Verdict: Allow, Rule: "baseline-read", Why: "read-only commands are allowed"})
