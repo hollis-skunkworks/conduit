@@ -591,3 +591,23 @@ conduit runs purge <run> [<run>...]
 ```
 
 A purged run moves to `cancelled` with `approval: purged:<who>`. A running run is stopped with `conduit cancel <run>`.
+
+### In Gatecrasher (every gateway, hook-only ones too)
+
+Every gateway with `gateway.gatecrasher` configured reports the runs holding its slots to Gatecrasher, which shows
+them per node and principal under **Active runs** and lets the owner purge one run, a principal's stale runs or all of
+its pending runs. Nothing listens on the gateway, so no new daemon, port or key is needed:
+
+- **Channel:** `POST /api/gate/v1/runslots/report` with the producer key Conduit already holds
+  (`gatecrasher.approval.submit`). The body is the node's active runs (id, principal, state, created time, the command
+  redacted and shortened to 300 characters, as approval cards carry it), `max_active`, `approval_ttl` and the results
+  of the purge orders it applied; the answer is the purge orders waiting for this node.
+- **When:** a forwarding machine (the Mac) reports at the end of every `conduit sync` (its 60 s timer); `conduit serve`
+  reports every minute. A view is at most a minute old, and a purge is applied on the next report, then reported back
+  in the same sync.
+- **Who and when:** an order carries the Gatecrasher user who asked, and the run records `approval:
+  purged:gatecrasher:<user>`. Gatecrasher keeps each order with its requester, time and result. Orders name whole run
+  ids; a prefix is refused.
+- **Node:** `gateway.gatecrasher.node`, else `gateway.forward.node`, else the host name. Gatecrasher binds a node to
+  the producer key that first reported it, and gives that node's orders only to that key.
+- An unreachable Gatecrasher only skips the report (`conduit sync` prints `run slots: <error>`); nothing else waits on it.

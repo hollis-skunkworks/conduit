@@ -379,6 +379,14 @@ func (c *cmd) sync(args []string) int {
 			fmt.Fprintf(c.out, "registry snapshot: %s\n", res.FetchError)
 		}
 	}
+	if rs := res.RunSlots; rs != nil && !*asJSON {
+		switch {
+		case rs.Error != "":
+			fmt.Fprintf(c.out, "run slots: %s\n", rs.Error)
+		case rs.Orders > 0 || !*quiet:
+			fmt.Fprintf(c.out, "run slots: %d active on %s reported to Gatecrasher, %d purge order(s), %d run(s) purged\n", rs.Active, rs.Node, rs.Orders, rs.Purged)
+		}
+	}
 	if res.PushError != "" {
 		return ExitError
 	}

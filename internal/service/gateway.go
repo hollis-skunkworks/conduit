@@ -80,6 +80,9 @@ type GatewayConfig struct {
 	// Snapshot returns the current Registry view, nil when there is none.
 	Snapshot func() *registry.Snapshot
 	Gate     gatecrasher.Client
+	// Node names this machine in Gatecrasher's run-slot view (default: forward.node, else the
+	// host name).
+	Node     string
 	Critical string        // approve (default when Gatecrasher is configured), record, ask or deny
 	Binary   string        // the conduit binary rewrites invoke
 	Wait     time.Duration // how long a critical run waits for the owner inside the agent's call (default 9m)
