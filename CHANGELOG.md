@@ -11,6 +11,24 @@ section before running the repository release script. No releases are tagged yet
 
 ### Fixed
 
+- Routine dev work in the owner's sessions no longer stalls in the dev sandbox (2026-12-12 friction):
+  - `for NAME in WORDS` loops over static words are attested and walked once per word with the variable bound, so a loop
+    of reads and owner-rule commands (`git status`/`log`/`rev-list` plus `git fetch` over two worktrees) is ground and
+    runs unconfined, and the hard floor sees every iteration. `export NAME=static` is attested too.
+  - A dynamic word that starts with static non-option text (`"=== $d"`) or a long option with its value (`--grep="$(…)"`)
+    is no longer a `dynamic-arg` risk.
+  - `git ls-remote` is rated network; `merge-base`, `for-each-ref`, `show-ref`, `name-rev`, `cherry`, `range-diff`,
+    `diff-tree`, `worktree list`, `stash list|show` and other git reads, plus `comm`, `paste`, `join`, `tac`, `rev`,
+    `cksum`, `sha1sum`, `hexdump`, `pgrep`, `sw_vers`, … are rated read.
+  - When a line stays confined although some of its segments have a `sandbox: none` owner rule, the reply names them
+    (`run_alone`) so the agent runs them on their own.
+  - The dev profile reads `~/.ssh/known_hosts` and `~/.ssh/config` (never keys), binds Unix sockets in the run's own
+    scratch directory, gives the command that directory as `TMPDIR` (srt otherwise used the shared `/tmp/claude`; on
+    macOS it is `/tmp/c<6 hex>`, short enough for socket paths), and writes a linked worktree's gitdir and the main
+    clone's objects, refs and logs (never its config or hooks).
+  - Gateway runs no longer pass `SUBSTRATE_CONFIG`/`CONDUIT_DATA_DIR` to the command, which made Substrate-based test
+    binaries try to read Conduit's `conduit.yaml`.
+
 - One record that is not from a `manual/` seat no longer blocks a forwarding machine's whole outbox. A hook run by
   hand without `CONDUIT_SEAT` recorded a seatless event; the hub's ingest refused every batch it was in with HTTP 400,
   so no record reached the hub. Ingest now refuses such records one by one (listed under `refused` in its answer) and

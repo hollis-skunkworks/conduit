@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -475,7 +476,7 @@ func (s *Service) execute(ctx context.Context, runID string, opts ExecOpts) (*st
 	var last string
 	for n, retryOf := 1, 0; ; n++ {
 		res, err := cmdrun.Run(ctx, cmdrun.Spec{
-			Command: run.Command, Dir: run.Cwd, Timeout: ep.Timeout, Env: s.env, PassEnv: ep.PassEnv,
+			Command: run.Command, Dir: run.Cwd, Timeout: ep.Timeout, Env: s.childEnv(run), PassEnv: ep.PassEnv,
 			Sandbox: run.Sandbox, Protect: s.protect, Stdout: opts.Stdout, Stderr: opts.Stderr,
 			OnStart: func(pid int) {
 				start, _ := proc.StartTime(pid)
@@ -569,3 +570,25 @@ func (s *Service) settle(id, from, to string) {
 
 // MaxTimeout is the longest a caller may ask a command to run.
 const MaxTimeout = time.Hour
+
+// gatewayOwnEnv are the variables a gateway rewrite sets for Conduit itself (its config
+// and store). They are Conduit's, not the command's: a program built on the same
+// framework would read SUBSTRATE_CONFIG and boot with Conduit's configuration, which the
+// sandbox (rightly) does not let it read.
+var gatewayOwnEnv = []string{"SUBSTRATE_CONFIG", "CONDUIT_DATA_DIR"}
+
+// childEnv is the environment a run's command starts from: the service's, without
+// Conduit's own configuration for gateway runs.
+func (s *Service) childEnv(run *store.Run) []string {
+	if run.PolicyMode != PolicyModeGateway {
+		return s.env
+	}
+	out := make([]string, 0, len(s.env))
+	for _, kv := range s.env {
+		name, _, _ := strings.Cut(kv, "=")
+		if !slices.Contains(gatewayOwnEnv, name) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}

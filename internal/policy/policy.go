@@ -81,6 +81,10 @@ type Decision struct {
 	Reasons []Reason        `json:"reasons"`
 	Effect  cmdparse.Effect `json:"effect"`
 	Sandbox string          `json:"sandbox,omitempty"` // strongest sandbox obligation of any matching rule; "none" when every top-level command matches a sandbox: none rule
+	// Unconfined are the segments an allow rule with sandbox: none covers (raw text, command
+	// order): the owner runs them outside the sandbox. When the rest of the line keeps it
+	// confined, the gateway tells the agent to run them on their own.
+	Unconfined []string `json:"unconfined,omitempty"`
 }
 
 // Reason ties a verdict to the segment and rule that produced it.
@@ -136,6 +140,9 @@ func (p *Policy) Decide(c *cmdparse.Parsed) Decision {
 		v, rule, why := p.segment(c, i, s)
 		if v != Allow || rule != "" {
 			add(s.Raw, rule, why, v)
+		}
+		if v == Allow && none && p.allowNone(rule, s) {
+			d.Unconfined = append(d.Unconfined, s.Raw)
 		}
 	}
 	if sawTop && unconfined && d.Sandbox == "" {
@@ -194,6 +201,16 @@ func (p *Policy) segment(c *cmdparse.Parsed, i int, s *cmdparse.Segment) (Verdic
 	default:
 		return Ask, "effect-" + string(s.Effect), string(s.Effect) + " effect needs approval"
 	}
+}
+
+// allowNone reports whether the allow rule id that decided s runs it unconfined.
+func (p *Policy) allowNone(id string, s *cmdparse.Segment) bool {
+	for _, r := range p.Rules {
+		if r.ID == id && r.Verdict == Allow && r.Sandbox == cmdrun.SandboxNone && r.matches(s) {
+			return true
+		}
+	}
+	return false
 }
 
 func orDefault(s, d string) string {

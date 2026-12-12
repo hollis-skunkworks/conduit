@@ -74,6 +74,22 @@ unwrapped first, so every segment counts.
   stays one statement. If a critical statement shares a line with others, the line is refused without running anything and
   without asking anyone. The reply names the statement that needs approval and tells the agent to run the rest on its own,
   so read-only work never waits on the owner.
+- **How sandbox needs combine.** A line runs unconfined only when every segment is unconfined on its own terms: a known
+  local read (ground by its own effect, with no risk flag) or a command an owner rule allows with `sandbox: none` (for
+  example `git fetch` and `gh` on the owner's laptop). One segment that needs confinement (a write, a build, an unknown
+  program, an unattested construct) confines the whole line, because a sandbox cannot be lifted for one segment of a
+  shell line. The owner-rule segments are then named in the reply ("run alone"), so the agent can run them as their own
+  command instead of watching them fail in the sandbox. One permissive segment never unconfines the others.
+- **Attested loops and `export`.** `for NAME in WORDS; do …; done` is walked once per word, with `$NAME` bound to it, when
+  every word is static text that the shell would neither split nor expand (no whitespace, globs or braces; at most 16
+  words) and the body never rebinds `NAME` (no assignment, `read`, `eval`, `source`, `declare`, `printf -v`, inner loop
+  over the same name, function or arithmetic). Each iteration is judged as it will run, so the hard floor sees
+  `rm -rf /` in `for d in build /; do rm -rf $d; done`. Any other loop stays opaque (elevated, confined).
+  `export NAME=static …` is attested as an assignment; a name that changes how programs run (`GOFLAGS`, `PATH`, `GIT_*`,
+  …) keeps the env-sensitive risk.
+- **Dynamic arguments.** A runtime-expanded word is a `dynamic-arg` risk (it could be an option). A word that starts with
+  static text that is not an option (`"=== $d"`, `EXIT=$?`) or with a long option carrying its value
+  (`--grep="$(…)"`) cannot become another option and carries no such risk.
 - **Approval budget.** One harness session may send at most `max_approvals` distinct commands for approval in 30 minutes
   (default 3). A repeat of the same command resumes its approval and does not count. Past the budget, critical commands are
   refused with a reason and nothing is sent.
@@ -359,10 +375,20 @@ Worker seats keep `workspace` / `workspace-net`. With `sandbox.dev_profile`, the
 
 | Profile | Writes | Network | Also | How it is reached |
 |---|---|---|---|---|
-| `dev` | workspace, scratch, the shared Go/npm caches, plus `dev_write` (the owner's workspaces and repos, `/tmp` and `$TMPDIR`, harness scratch such as `~/.gemini/antigravity-cli/brain`, toolchain caches); never the harness settings and hook files, `~/.config/conduit`, LaunchAgents or `~/.ssh` | the allowlist plus Go toolchain and module hosts (golang.org, go.dev, dl.google.com), Node and Yarn | **localhost socket bind**; `GOTOOLCHAIN` is not forced to `local`, so a `go.mod` toolchain line downloads | every elevated command, no approval |
+| `dev` | workspace, scratch, the shared Go/npm caches, plus `dev_write` (the owner's workspaces and repos, `/tmp` and `$TMPDIR`, harness scratch such as `~/.gemini/antigravity-cli/brain`, toolchain caches), plus, for each linked git worktree at or up to two levels under the workspace or a `dev_write` path, its gitdir in the main clone (`<repo>/.git/worktrees/<name>`) and the main clone's `objects`, `refs` and `logs`; never the main clone's `config` or `hooks`, the harness settings and hook files, `~/.config/conduit`, LaunchAgents or `~/.ssh` | the allowlist plus Go toolchain and module hosts (golang.org, go.dev, dl.google.com), Node and Yarn | **localhost socket bind**; **Unix sockets inside the run's own scratch directory**, which is its `TMPDIR` (`/tmp/c<6 hex>` on macOS, short enough for socket paths); reads `~/.ssh/known_hosts` and `~/.ssh/config` (never the keys); `GOTOOLCHAIN` is not forced to `local`, so a `go.mod` toolchain line downloads | every elevated command, no approval |
 | `dev-keychain` | as `dev` | as `dev` | the login Keychain is readable (`~/Library/Keychains`), so codesigning identities resolve | **only through the owner's approval** |
 | none | everything | everything | | only through the owner's approval |
 
+- **Still unreadable in `dev`:** private keys and everything else in `~/.ssh`, `~/.config/gh` (`hosts.yml` can hold a
+  token), the Keychain, Conduit's own config and keys (`~/.config/conduit`), and the other secret paths (`~/.aws`,
+  `~/.gnupg`, `~/.netrc`, …). git over ssh and `gh` cannot work in any srt profile (ssh has no direct route out and gh's
+  token is in the Keychain); they run under owner rules with `sandbox: none` instead, alone or with reads (see "How
+  sandbox needs combine").
+- **Linked worktrees** are recognized only when the main clone registered them (its `worktrees/<name>/gitdir` points back
+  at the worktree's `.git`), so a `.git` file planted in a writable directory cannot claim another repository.
+- **A gateway run does not inherit Conduit's own configuration.** The rewrite sets `SUBSTRATE_CONFIG` and
+  `CONDUIT_DATA_DIR` for `conduit run`; the command it runs starts without them, so a program built on the same
+  framework does not try to boot with Conduit's (unreadable) `conduit.yaml`.
 - **ssh to fleet hosts** (`dev_ssh_hosts`): a line that is ssh to a listed host, plus reads, runs outside the sandbox, because ssh
   needs `~/.ssh` and direct connections. The remote command is still judged, so the deny floor reaches through ssh. ssh to
   any other host stays confined, and its refusal escalates.

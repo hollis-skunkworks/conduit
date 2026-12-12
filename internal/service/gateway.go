@@ -177,6 +177,7 @@ func (s *Service) GateCheck(cmd string) (*cmdparse.Parsed, gateway.Decision) {
 			devProfile(p, &out)
 			devSSH(p, &out, g.DevSSHHosts)
 		}
+		gateway.MarkRunAlone(&out, d.Unconfined)
 		return nil
 	})
 	if err != nil {
@@ -185,6 +186,16 @@ func (s *Service) GateCheck(cmd string) (*cmdparse.Parsed, gateway.Decision) {
 			Reasons: []string{"deny internal-error: gateway evaluation failed (ref " + ref + ")"}}
 	}
 	return p, out
+}
+
+// runAloneWhy tells the agent which owner-rule commands to run on their own.
+func runAloneWhy(segs []string, profile string) string {
+	q := make([]string, len(segs))
+	for i, s := range segs {
+		q[i] = "`" + s + "`"
+	}
+	return "conduit: " + strings.Join(q, ", ") + " run outside the sandbox when run on their own (an owner rule, sandbox: none), but this line also runs commands that stay confined, so the whole line runs in the " +
+		profile + " sandbox, where they may fail (no ~/.ssh, no Keychain). If they do, run them as a separate command."
 }
 
 // CriticalRecordedReason marks a critical decision that record mode lets run: it is in the
@@ -323,6 +334,9 @@ func (s *Service) Gate(ctx context.Context, c *gateway.Call) (*GateResult, error
 		}
 		reply.Decision, reply.Rewrite = hooks.DecisionAllow, gateway.Rewrite(spec)
 		fb = append(fb, gateway.Feedback{Rule: "gateway", Severity: gateway.Info, Message: fmt.Sprintf("conduit: %s tier, runs confined in the %s sandbox and is recorded (run linked to gate event %s). If it fails because the sandbox refused a write or the network, say so rather than working around it.", dec.Tier, dec.Sandbox, res.EventID)})
+		if len(dec.RunAlone) > 0 {
+			fb = append(fb, gateway.Feedback{Rule: "gateway", Severity: gateway.Warn, Message: runAloneWhy(dec.RunAlone, dec.Sandbox)})
+		}
 	case gateway.Approve:
 		switch {
 		case (harnessBoundary || g.QuickApprovals) && g.approveRoute():

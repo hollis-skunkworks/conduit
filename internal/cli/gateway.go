@@ -190,6 +190,9 @@ func (c *cmd) gate(args []string) int {
 		for _, r := range d.Reasons {
 			fmt.Fprintf(c.out, "  - %s\n", oneLineSafe(r, 200))
 		}
+		for _, r := range d.RunAlone {
+			fmt.Fprintf(c.out, "  run alone (owner rule, sandbox none): %s\n", oneLineSafe(r, 200))
+		}
 	}
 	switch d.Action {
 	case gateway.Deny:

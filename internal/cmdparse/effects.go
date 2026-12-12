@@ -44,6 +44,10 @@ var binEffect = map[string]Effect{
 	"uptime": EffectRead, "free": EffectRead, "lsof": EffectRead, "env": EffectRead, "printenv": EffectRead,
 	"tput": EffectRead, "nproc": EffectRead, "xxd": EffectRead, "od": EffectRead, "strings": EffectRead,
 	"caster-ls": EffectRead, "dig": EffectNetwork, "nslookup": EffectNetwork,
+	"comm": EffectRead, "paste": EffectRead, "join": EffectRead, "fold": EffectRead, "rev": EffectRead, "tac": EffectRead,
+	"sha1sum": EffectRead, "sha512sum": EffectRead, "b2sum": EffectRead, "cksum": EffectRead, "hexdump": EffectRead,
+	"sw_vers": EffectRead, "groups": EffectRead, "pgrep": EffectRead, "getconf": EffectRead,
+	"locale": EffectRead,
 
 	// write
 	"cp": EffectWrite, "mv": EffectWrite, "mkdir": EffectWrite, "touch": EffectWrite, "tee": EffectWrite,
@@ -85,7 +89,13 @@ var subEffect = map[string]map[string]Effect{
 		"revert": EffectWrite, "mv": EffectWrite, "rm": EffectWrite, "init": EffectWrite, "apply": EffectWrite,
 		"am": EffectWrite, "submodule": EffectWrite,
 		"fetch": EffectNetwork, "pull": EffectNetwork, "push": EffectNetwork, "clone": EffectNetwork,
-		"reset": EffectWrite, "clean": EffectWrite,
+		"ls-remote": EffectNetwork, "reset": EffectWrite, "clean": EffectWrite,
+		// local reads of the object database and refs
+		"merge-base": EffectRead, "for-each-ref": EffectRead, "show-ref": EffectRead, "name-rev": EffectRead,
+		"cherry": EffectRead, "whatchanged": EffectRead, "count-objects": EffectRead, "check-ignore": EffectRead,
+		"check-attr": EffectRead, "range-diff": EffectRead, "show-branch": EffectRead, "diff-tree": EffectRead,
+		"diff-index": EffectRead, "diff-files": EffectRead, "verify-commit": EffectRead, "verify-tag": EffectRead,
+		"version": EffectRead, "var": EffectRead,
 	},
 	"docker": {
 		"ps": EffectRead, "images": EffectRead, "logs": EffectRead, "inspect": EffectRead, "version": EffectRead,
@@ -222,6 +232,13 @@ func classify(s *Segment) Effect {
 		case "stash":
 			if hasWord(s, "drop") || hasWord(s, "clear") {
 				e = EffectDestructive
+			}
+			if p := positional(s); len(p) > 0 && (p[0] == "list" || p[0] == "show") {
+				e = EffectRead
+			}
+		case "worktree":
+			if p := positional(s); len(p) > 0 && p[0] == "list" {
+				e = EffectRead
 			}
 		case "remote":
 			if hasWord(s, "add") || hasWord(s, "remove") || hasWord(s, "rm") || hasWord(s, "set-url") || hasWord(s, "rename") {

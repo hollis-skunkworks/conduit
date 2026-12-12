@@ -1,10 +1,13 @@
 package cmdrun
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -186,6 +189,9 @@ type SRTConfig struct {
 		AllowedDomains    []string `json:"allowedDomains"`
 		DeniedDomains     []string `json:"deniedDomains"`
 		AllowLocalBinding bool     `json:"allowLocalBinding,omitempty"`
+		// AllowUnixSockets are the paths under which a sandboxed command may bind and
+		// connect Unix sockets (macOS; srt ignores it on Linux).
+		AllowUnixSockets []string `json:"allowUnixSockets,omitempty"`
 	} `json:"network"`
 	Filesystem struct {
 		DenyRead   []string `json:"denyRead"`
@@ -194,6 +200,10 @@ type SRTConfig struct {
 		DenyWrite  []string `json:"denyWrite"`
 	} `json:"filesystem"`
 }
+
+// DevSSHRead are the ssh files a dev-profile command may read: the known host keys and
+// the client config. The private keys and agent sockets stay out of reach.
+var DevSSHRead = []string{"~/.ssh/known_hosts", "~/.ssh/config"}
 
 // secretReadPaths are never readable inside an srt sandbox. bwrap profiles hide
 // the whole home directory instead (only the workspace is mounted).
@@ -248,6 +258,24 @@ func SRTSettings(name, workspace, scratch string, protect, netAllow []string) (S
 		for _, p := range DevDenyWrite {
 			s.Filesystem.DenyWrite = append(s.Filesystem.DenyWrite, expandPath(p, home))
 		}
+		// git over ssh reads the host keys and the client config, never the private keys
+		// (those stay denied with the rest of ~/.ssh; ssh inside srt has no direct route
+		// out anyway, so pushes and fetches run under an owner rule, sandbox: none).
+		for _, p := range DevSSHRead {
+			if p = expandPath(p, home); p != "" {
+				if _, err := os.Stat(p); err == nil {
+					s.Filesystem.AllowRead = append(s.Filesystem.AllowRead, p)
+				}
+			}
+		}
+		// Unix sockets only inside the run's own scratch directory (its TMPDIR): tests
+		// that serve on a socket work, and nothing outside the run can be reached.
+		s.Network.AllowUnixSockets = []string{scratch}
+		// A linked git worktree under a writable dev path keeps its index, HEAD and
+		// FETCH_HEAD in the main clone's .git/worktrees/<name>, and its objects and refs
+		// in the main clone's .git: without them git commit and fetch fail there.
+		roots := append([]string{workspace}, s.Filesystem.AllowWrite...)
+		s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, LinkedWorktreeWrites(roots, []string{scratch})...)
 		if name == SandboxDevKeychain {
 			var keep []string
 			for _, p := range s.Filesystem.DenyRead {
@@ -291,7 +319,7 @@ func applySRT(cmd *exec.Cmd, name, workspace string, protect []string, tag *stri
 	if len(cmd.Args) != 3 || cmd.Args[1] != "-c" {
 		return nil, errors.New("srt: unexpected command shape")
 	}
-	scratch, err := os.MkdirTemp("", "conduit-srt-")
+	scratch, tmpdir, err := newScratch()
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +349,9 @@ func applySRT(cmd *exec.Cmd, name, workspace string, protect []string, tag *stri
 	}
 	cmd.Path = srt
 	cmd.Args = []string{srt, "--settings", file, "-c", wrapped}
-	cmd.Env = append(cmd.Env, "TMPDIR="+scratch)
+	// srt points TMPDIR inside the sandbox at CLAUDE_CODE_TMPDIR (default /tmp/claude, which
+	// every srt-confined process shares): make it this run's private scratch directory.
+	cmd.Env = append(cmd.Env, "TMPDIR="+tmpdir, "CLAUDE_CODE_TMPDIR="+tmpdir, "CLAUDE_TMPDIR="+tmpdir)
 	// TLS inside srt: trustd is unreachable, so point file-based TLS clients at the
 	// system roots (a caller's own trust settings win).
 	if ca := caBundle(); ca != "" {
@@ -337,6 +367,31 @@ func applySRT(cmd *exec.Cmd, name, workspace string, protect []string, tag *stri
 		cmd.Env = append(cmd.Env, "NODE_USE_ENV_PROXY=1")
 	}
 	return cleanup, nil
+}
+
+// newScratch makes the run's private scratch directory and returns its path and the
+// spelling handed to the command as TMPDIR. On macOS it is /private/tmp/c<6 hex>, given
+// to the command as /tmp/c<6 hex>: a Unix socket path must fit in 104 bytes, and tests
+// put their sockets several levels under TMPDIR (srt's own default is /tmp/claude).
+func newScratch() (dir, tmpdir string, err error) {
+	if runtime.GOOS == "darwin" {
+		if r, lerr := filepath.EvalSymlinks("/tmp"); lerr == nil && r == "/private/tmp" {
+			for range 16 {
+				var b [3]byte
+				if _, rerr := rand.Read(b[:]); rerr != nil {
+					break
+				}
+				name := "c" + hex.EncodeToString(b[:])
+				if merr := os.Mkdir(filepath.Join("/private/tmp", name), 0o700); merr == nil {
+					return filepath.Join("/private/tmp", name), "/tmp/" + name, nil
+				} else if !errors.Is(merr, fs.ErrExist) {
+					break
+				}
+			}
+		}
+	}
+	dir, err = os.MkdirTemp("", "conduit-srt-")
+	return dir, dir, err
 }
 
 // SRTLogTag is the tag srt attaches to the sandbox denials of a command

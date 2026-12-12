@@ -193,6 +193,11 @@ type walker struct {
 	// seen records the substitution nodes the walk analyzed, so any it did not
 	// reach (an unusual AST position) can be reported instead of ignored.
 	seen map[syntax.Node]bool
+	// bound are the loop variables of the attested for loops being walked, with the value
+	// of the iteration being walked (see attestLoop).
+	bound map[string]string
+	// loopIters counts the loop iterations walked so far (see maxLoopIters).
+	loopIters int
 }
 
 func (w *walker) text(n syntax.Node) string {
@@ -249,8 +254,34 @@ func (w *walker) stmtInner(st *syntax.Stmt, op, via string) {
 		w.list(c.Cond, op, "while")
 		w.list(c.Do, ";", "while")
 	case *syntax.ForClause:
+		if name, vals, ok := w.attestLoop(c); ok {
+			// Walk the body once per word, with the loop variable bound to it: the policy
+			// and the hard floor see each iteration as it will run.
+			if w.bound == nil {
+				w.bound = map[string]string{}
+			}
+			prev, had := w.bound[name]
+			for i, v := range vals {
+				w.bound[name] = v
+				o := ";"
+				if i == 0 {
+					o = op
+				}
+				w.list(c.Do, o, "for")
+			}
+			if had {
+				w.bound[name] = prev
+			} else {
+				delete(w.bound, name)
+			}
+			return
+		}
 		w.list(c.Do, op, "for")
 		w.opaque(st, op, "for", "loop word list is not attested")
+	case *syntax.DeclClause:
+		if !w.export(st, c, op, via) {
+			w.opaque(st, op, via, "unattested construct")
+		}
 	case *syntax.CaseClause:
 		for _, it := range c.Items {
 			w.list(it.Stmts, op, "case")
@@ -283,10 +314,18 @@ func (w *walker) opaque(st *syntax.Stmt, op, via, why string) {
 
 // word reports a word's static text, or its source and dynamic=true.
 func (w *walker) word(wd *syntax.Word) (text string, dynamic bool) {
-	if isStatic(wd) {
+	if w.isStatic(wd) {
 		// A fresh config per call: Literal(nil, ...) fills in a package-level default in place, which races when two
 		// requests parse at once.
-		s, err := expand.Literal(&expand.Config{}, wd)
+		cfg := &expand.Config{}
+		if len(w.bound) > 0 {
+			var pairs []string
+			for k, v := range w.bound {
+				pairs = append(pairs, k+"="+v)
+			}
+			cfg.Env = expand.ListEnviron(pairs...)
+		}
+		s, err := expand.Literal(cfg, wd)
 		if err == nil {
 			return s, false
 		}
@@ -294,13 +333,25 @@ func (w *walker) word(wd *syntax.Word) (text string, dynamic bool) {
 	return w.text(wd), true
 }
 
-func isStatic(wd *syntax.Word) bool {
+// isStatic reports a word whose text is known before it runs: literals, quotes, and the
+// variables of attested loops ($d, ${d}, "$d" with d bound by attestLoop).
+func (w *walker) isStatic(wd *syntax.Word) bool {
 	for _, p := range wd.Parts {
 		switch x := p.(type) {
 		case *syntax.Lit, *syntax.SglQuoted:
+		case *syntax.ParamExp:
+			if !w.boundParam(x) {
+				return false
+			}
 		case *syntax.DblQuoted:
 			for _, q := range x.Parts {
-				if _, ok := q.(*syntax.Lit); !ok {
+				switch y := q.(type) {
+				case *syntax.Lit:
+				case *syntax.ParamExp:
+					if !w.boundParam(y) {
+						return false
+					}
+				default:
 					return false
 				}
 			}
@@ -308,6 +359,158 @@ func isStatic(wd *syntax.Word) bool {
 			return false
 		}
 	}
+	return true
+}
+
+// boundParam reports a plain $name or ${name} expansion of a bound loop variable.
+func (w *walker) boundParam(p *syntax.ParamExp) bool {
+	if p.Param == nil || w.bound == nil {
+		return false
+	}
+	if _, ok := w.bound[p.Param.Value]; !ok {
+		return false
+	}
+	return p.Flags == nil && !p.Excl && !p.Length && !p.Width && !p.IsSet &&
+		p.Split == syntax.OptUnset && p.GlobSubst == syntax.OptUnset && p.RcExpand == syntax.OptUnset &&
+		p.NestedParam == nil && p.Index == nil && len(p.Modifiers) == 0 && p.Slice == nil &&
+		p.Repl == nil && p.Names == 0 && p.Exp == nil
+}
+
+// optionSafe reports a dynamic word that cannot turn into a different option: it starts
+// with static text that is not an option ("=== $d", "EXIT=$?", "out/$f"), or with a
+// long option that carries its value ("--grep=$(...)").
+func optionSafe(wd *syntax.Word) bool {
+	if len(wd.Parts) == 0 {
+		return false
+	}
+	var lead string
+	switch x := wd.Parts[0].(type) {
+	case *syntax.Lit:
+		lead = x.Value
+	case *syntax.SglQuoted:
+		lead = x.Value
+	case *syntax.DblQuoted:
+		if len(x.Parts) > 0 {
+			if l, ok := x.Parts[0].(*syntax.Lit); ok {
+				lead = l.Value
+			}
+		}
+	}
+	if lead == "" {
+		return false
+	}
+	if !strings.HasPrefix(lead, "-") {
+		return true
+	}
+	return strings.HasPrefix(lead, "--") && strings.Contains(lead, "=")
+}
+
+// maxLoopWords caps the word list an attested loop may have: each word walks the body.
+const maxLoopWords = 16
+
+// maxLoopIters caps the loop iterations one parse walks in all, so nested loops cannot
+// multiply the segments; a loop past it is opaque.
+const maxLoopIters = 64
+
+// loopUnsafeBins can rebind a variable or run text as code; a loop body that uses one
+// of them is not attested (the walk could not know the loop variable's value).
+var loopUnsafeBins = map[string]bool{"read": true, "mapfile": true, "readarray": true, "getopts": true, "unset": true,
+	"eval": true, "source": true, ".": true, "let": true, "declare": true, "typeset": true, "local": true, "export": true,
+	"readonly": true, "printf": true, "builtin": true, "command": true}
+
+// attestLoop accepts `for NAME in WORDS; do ...; done` when every word is static text
+// that expands to one field the walk can name (no whitespace, globs or braces the shell would
+// split or expand) and the body never reassigns NAME. It returns the variable and its values.
+func (w *walker) attestLoop(c *syntax.ForClause) (string, []string, bool) {
+	it, ok := c.Loop.(*syntax.WordIter)
+	if !ok || c.Select || it.Name == nil || !it.InPos.IsValid() || len(it.Items) == 0 || len(it.Items) > maxLoopWords ||
+		w.loopIters+len(it.Items) > maxLoopIters {
+		return "", nil, false
+	}
+	name := it.Name.Value
+	var vals []string
+	for _, wd := range it.Items {
+		t, dyn := w.word(wd)
+		if dyn || t == "" || strings.ContainsAny(t, " \t\n*?[]{}") {
+			return "", nil, false
+		}
+		// ~ expands in the word list; the static text keeps it, which is what the
+		// floor's path checks compare against (~/x, $HOME/x).
+		vals = append(vals, t)
+	}
+	safe := true
+	for _, st := range c.Do {
+		syntax.Walk(st, func(n syntax.Node) bool {
+			switch x := n.(type) {
+			case *syntax.Assign:
+				if x.Name != nil && x.Name.Value == name {
+					safe = false
+				}
+			case *syntax.WordIter:
+				if x.Name != nil && x.Name.Value == name {
+					safe = false
+				}
+			case *syntax.CallExpr:
+				if len(x.Args) > 0 {
+					if lit := x.Args[0].Lit(); loopUnsafeBins[lit] && (lit != "printf" || hasWordLit(x.Args, "-v")) {
+						safe = false
+					}
+				}
+			case *syntax.FuncDecl, *syntax.ArithmCmd, *syntax.ArithmExp, *syntax.CStyleLoop:
+				safe = false
+			}
+			return safe
+		})
+	}
+	if safe {
+		w.loopIters += len(vals)
+	}
+	return name, vals, safe
+}
+
+func hasWordLit(ws []*syntax.Word, v string) bool {
+	for _, wd := range ws {
+		if wd.Lit() == v {
+			return true
+		}
+	}
+	return false
+}
+
+// export attests `export NAME=static ...` and `export NAME`: it sets the environment of
+// the commands after it, so a name that changes how programs run carries the
+// env-sensitive risk, as the same assignment in front of a command does.
+func (w *walker) export(st *syntax.Stmt, c *syntax.DeclClause, op, via string) bool {
+	if c.Variant == nil || c.Variant.Value != "export" || len(c.Args) == 0 {
+		return false
+	}
+	seg := Segment{Op: op, Via: via, Depth: w.depth, Raw: w.text(st), Effect: EffectNone, Bin: "export"}
+	for _, a := range c.Args {
+		if a.Name == nil || a.Index != nil || a.Array != nil {
+			return false
+		}
+		seg.Env = append(seg.Env, a.Name.Value)
+		if envSensitive(a.Name.Value) {
+			seg.risk("env-sensitive")
+		}
+		if a.Value != nil {
+			t, dyn := w.word(a.Value)
+			if dyn {
+				return false
+			}
+			if embedsSubstitution(t) {
+				seg.risk("embedded-substitution")
+			}
+		}
+	}
+	w.redirects(&seg, st.Redirs)
+	if seg.Opaque {
+		return false
+	}
+	seg.Argv = []string{"export"}
+	seg.DynArg = []bool{false}
+	seg.Effect = redirectEffect(seg.Redirects)
+	w.out = append(w.out, seg)
 	return true
 }
 
@@ -349,10 +552,12 @@ func (w *walker) call(st *syntax.Stmt, c *syntax.CallExpr, op, via string) Segme
 
 	var argv []string
 	var dyn []bool
+	var optSafe []bool
 	for _, wd := range c.Args {
 		t, d := w.word(wd)
 		argv = append(argv, t)
 		dyn = append(dyn, d)
+		optSafe = append(optSafe, d && optionSafe(wd))
 		if d {
 			w.substitutions(wd)
 		} else if embedsSubstitution(t) {
@@ -371,7 +576,9 @@ func (w *walker) call(st *syntax.Stmt, c *syntax.CallExpr, op, via string) Segme
 	}
 
 	// Peel env prefixes and process wrappers.
+	nArgs := len(argv)
 	argv, dyn = w.peel(&seg, argv, dyn)
+	optSafe = optSafe[nArgs-len(argv):]
 
 	seg.Argv, seg.DynArg = argv, dyn
 	if len(argv) == 0 {
@@ -387,7 +594,7 @@ func (w *walker) call(st *syntax.Stmt, c *syntax.CallExpr, op, via string) Segme
 		return seg
 	}
 	for i := 1; i < len(dyn); i++ {
-		if dyn[i] {
+		if dyn[i] && (i >= len(optSafe) || !optSafe[i]) {
 			seg.risk("dynamic-arg")
 			break
 		}
