@@ -386,6 +386,21 @@ Worker seats keep `workspace` / `workspace-net`. With `sandbox.dev_profile`, the
   sandbox needs combine").
 - **Linked worktrees** are recognized only when the main clone registered them (its `worktrees/<name>/gitdir` points back
   at the worktree's `.git`), so a `.git` file planted in a writable directory cannot claim another repository.
+- **Git control files stay read-only in every writable srt profile** (`workspace`, `workspace-net`, `dev`, `dev-keychain`).
+  A confined command may commit, branch, stash and gc, but it may not change what git later *runs*: the hooks, the
+  repository config (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, filters, …), `commondir` and
+  `config.worktree` (which redirect git to another repository's config and hooks), a linked worktree's `.git` file, a
+  configured `core.hooksPath` directory (e.g. `.husky`) and the global one from `~/.gitconfig`. An owner-rule git command
+  (`git push`, `git fetch`) runs outside the sandbox, so a hook planted from inside would run unconfined.
+  - Repositories at, or up to two levels under, the workspace and each `dev_write` path, and the one containing the run's
+    directory, get literal denies; srt also refuses to rename or remove their ancestors, so `mv .git .x` cannot step
+    around them. Each root also gets the same names as patterns (`<root>/**/.git/hooks/**`, …) for repositories created
+    later or deeper. srt's own built-in protection covers only the subtree of the run's directory.
+  - Temporary roots (`/tmp`, `$TMPDIR`, the run's scratch, the shared cache) are left alone: tests `git init` there.
+  - Trade-off: `git config`, `git remote add`, `git branch -u` and `git init`/`clone` inside a protected root are refused in
+    the sandbox; run them on their own (`git clone` has an owner rule) or let the escalation ask the owner.
+  - Unconfined git under an owner rule is not rewritten (no `-c core.hooksPath=/dev/null`): that would disable the owner's
+    own hooks (pre-commit, husky) and still leave the other config-driven programs; keeping the files out of reach covers both.
 - **A gateway run does not inherit Conduit's own configuration.** The rewrite sets `SUBSTRATE_CONFIG` and
   `CONDUIT_DATA_DIR` for `conduit run`; the command it runs starts without them, so a program built on the same
   framework does not try to boot with Conduit's (unreadable) `conduit.yaml`.

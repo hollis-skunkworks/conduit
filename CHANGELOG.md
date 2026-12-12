@@ -11,6 +11,13 @@ section before running the repository release script. No releases are tagged yet
 
 ### Fixed
 
+- A confined command can no longer plant a git hook or rewrite git config in a repository outside the run's own
+  directory. The srt profiles that write (`workspace`, `workspace-net`, `dev`, `dev-keychain`) deny writes to `.git/hooks`,
+  `.git/config`, `commondir`, `config.worktree`, a linked worktree's `.git` file, configured `core.hooksPath` directories
+  and the global one, for the repositories under the workspace and `dev_write` paths (literal paths, so `.git` cannot be
+  renamed around them, plus patterns for new ones). Commits, branches and stashes still work. Before, srt protected only
+  the run's directory, and a later unconfined `git push` would have run a hook planted from the sandbox.
+
 - Routine dev work in the owner's sessions no longer stalls in the dev sandbox (2026-12-12 friction):
   - `for NAME in WORDS` loops over static words are attested and walked once per word with the variable bound, so a loop
     of reads and owner-rule commands (`git status`/`log`/`rev-list` plus `git fetch` over two worktrees) is ground and

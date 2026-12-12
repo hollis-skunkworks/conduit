@@ -201,6 +201,16 @@ type SRTConfig struct {
 	} `json:"filesystem"`
 }
 
+// gitSkip are the roots whose repositories are throwaway (the run's scratch and the
+// shared cache): no git control denies there.
+func gitSkip(scratch string) []string {
+	skip := []string{scratch}
+	if c := sandboxConfig().CacheDir; c != "" {
+		skip = append(skip, c)
+	}
+	return skip
+}
+
 // DevSSHRead are the ssh files a dev-profile command may read: the known host keys and
 // the client config. The private keys and agent sockets stay out of reach.
 var DevSSHRead = []string{"~/.ssh/known_hosts", "~/.ssh/config"}
@@ -231,12 +241,16 @@ func SRTSettings(name, workspace, scratch string, protect, netAllow []string) (S
 		if c := sandboxConfig().CacheDir; c != "" {
 			s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, c)
 		}
+		home, _ := os.UserHomeDir()
+		s.Filesystem.DenyWrite = append(s.Filesystem.DenyWrite, GitControlDenies(workspace, nil, gitSkip(scratch), home)...)
 	case SandboxWorkspaceNet:
 		s.Filesystem.AllowWrite = []string{workspace, scratch}
 		if c := sandboxConfig().CacheDir; c != "" {
 			s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, c)
 		}
 		s.Network.AllowedDomains = append([]string{}, netAllow...)
+		home, _ := os.UserHomeDir()
+		s.Filesystem.DenyWrite = append(s.Filesystem.DenyWrite, GitControlDenies(workspace, nil, gitSkip(scratch), home)...)
 	case SandboxDev, SandboxDevKeychain:
 		s.Filesystem.AllowWrite = []string{workspace, scratch}
 		if c := sandboxConfig().CacheDir; c != "" {
@@ -276,6 +290,7 @@ func SRTSettings(name, workspace, scratch string, protect, netAllow []string) (S
 		// in the main clone's .git: without them git commit and fetch fail there.
 		roots := append([]string{workspace}, s.Filesystem.AllowWrite...)
 		s.Filesystem.AllowWrite = append(s.Filesystem.AllowWrite, LinkedWorktreeWrites(roots, []string{scratch})...)
+		s.Filesystem.DenyWrite = append(s.Filesystem.DenyWrite, GitControlDenies(workspace, roots, gitSkip(scratch), home)...)
 		if name == SandboxDevKeychain {
 			var keep []string
 			for _, p := range s.Filesystem.DenyRead {
