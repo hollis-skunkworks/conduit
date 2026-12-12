@@ -32,6 +32,12 @@ const ScopeIngest = "conduit.ingest"
 // owner's manual sessions, which never pose as a planted seat.
 const ManualSeatPrefix = "manual/"
 
+// manualSeat reports whether seat is a manual seat (manual/<machine>), the only seats a
+// forwarding machine may send and the hub's ingest keeps.
+func manualSeat(seat string) bool {
+	return strings.HasPrefix(seat, ManualSeatPrefix) && len(seat) > len(ManualSeatPrefix)
+}
+
 // Forwarder sends this machine's records to another Conduit.
 type Forwarder struct {
 	URL     string // https://conduit.example (http only on loopback)
@@ -194,13 +200,20 @@ func (s *Service) enqueue(kind, id string) {
 
 // SyncResult says what one sync did.
 type SyncResult struct {
-	Sent        int    `json:"sent"`
-	Left        int    `json:"left"`
-	RunStates   int    `json:"run_states"`
-	Snapshot    string `json:"snapshot,omitempty"` // fetched_at of the Registry snapshot pulled
-	PushError   string `json:"push_error,omitempty"`
-	FetchError  string `json:"snapshot_error,omitempty"`
-	Unreachable bool   `json:"unreachable,omitempty"`
+	Sent      int    `json:"sent"`
+	Left      int    `json:"left"`
+	RunStates int    `json:"run_states"`
+	Snapshot  string `json:"snapshot,omitempty"` // fetched_at of the Registry snapshot pulled
+	// Held lists the queued records this machine did not send because they are not from a
+	// manual seat (e.g. a hook run by hand without CONDUIT_SEAT): the hub would refuse them.
+	// They stay in this machine's database; only their outbox entries go.
+	Held []RecordRef `json:"held,omitempty"`
+	// Refused lists the records the hub refused one by one; the rest of their batch was kept.
+	// They too stay in this machine's database.
+	Refused     []IngestRefusal `json:"refused,omitempty"`
+	PushError   string          `json:"push_error,omitempty"`
+	FetchError  string          `json:"snapshot_error,omitempty"`
+	Unreachable bool            `json:"unreachable,omitempty"`
 	// RunSlots is the run-slot report to Gatecrasher (when it is configured).
 	RunSlots *RunSlotsResult `json:"run_slots,omitempty"`
 }
@@ -225,14 +238,20 @@ func (s *Service) Sync(ctx context.Context) (SyncResult, error) {
 		if len(items) == 0 {
 			break
 		}
-		batch, used := s.buildBatch(f.Node, items)
+		batch, used, held := s.buildBatch(f.Node, items)
+		res.Held = append(res.Held, held...)
 		if len(used) == 0 {
 			break
 		}
 		if len(batch.Events)+len(batch.Writes)+len(batch.Created)+len(batch.HookFailures) > 0 {
-			if _, err := f.do(ctx, http.MethodPost, "/api/gateway/ingest", batch); err != nil {
+			body, err := f.do(ctx, http.MethodPost, "/api/gateway/ingest", batch)
+			if err != nil {
 				res.PushError, res.Unreachable = s.text(err.Error(), 300), isUnreachable(err)
 				break
+			}
+			var ir IngestResult
+			if json.Unmarshal(body, &ir) == nil {
+				res.Refused = append(res.Refused, ir.Refused...)
 			}
 			for _, it := range used {
 				if it.Kind == store.OutboxGate {
@@ -289,6 +308,9 @@ func (s *Service) queueRunStates(res *SyncResult) {
 		return
 	}
 	for _, e := range evs {
+		if !manualSeat(e.Seat) {
+			continue // never forwarded (see buildBatch), so its run state is not either
+		}
 		run, err := s.store.GetRun(e.RunID)
 		if err != nil || run.State == e.RunState {
 			continue
@@ -298,14 +320,25 @@ func (s *Service) queueRunStates(res *SyncResult) {
 	}
 }
 
+// RecordRef names one forwarded record.
+type RecordRef struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Seat string `json:"seat"`
+}
+
 // buildBatch loads queued records into one batch under the size limit. used lists the
-// items it covers (a record that no longer exists is covered and dropped).
-func (s *Service) buildBatch(node string, items []store.OutboxItem) (ForwardBatch, []store.OutboxItem) {
+// items it covers (a record that no longer exists is covered and dropped). held lists the
+// covered records it left out because they are not from a manual seat: the hub refuses
+// them, and one of them used to fail the whole batch. They stay in this machine's database.
+func (s *Service) buildBatch(node string, items []store.OutboxItem) (ForwardBatch, []store.OutboxItem, []RecordRef) {
 	b := ForwardBatch{Node: node, Events: []ForwardEvent{}, Writes: []ForwardWrite{}, Created: []ForwardCreated{}}
 	var used []store.OutboxItem
+	var held []RecordRef
 	size := 0
 	for _, it := range items {
 		var v any
+		var seat string
 		switch it.Kind {
 		case store.OutboxGate:
 			e, err := s.store.GateEvent(it.ID)
@@ -317,6 +350,7 @@ func (s *Service) buildBatch(node string, items []store.OutboxItem) (ForwardBatc
 				Cwd: e.Cwd, Command: e.Command, Tools: e.Tools, Registry: e.Registry, Unknown: e.Unknown, Effect: e.Effect, Tier: e.Tier,
 				Action: e.Action, Sandbox: e.Sandbox, Reasons: e.Reasons, RunID: e.RunID, ToolUse: e.ToolUse, Outcome: e.Outcome,
 				Seat: e.Seat, Role: e.Role, Segments: e.Segments}
+			seat = e.Seat
 			if e.RunID != "" {
 				if run, err := s.store.GetRun(e.RunID); err == nil {
 					fe.RunState = run.State
@@ -332,6 +366,7 @@ func (s *Service) buildBatch(node string, items []store.OutboxItem) (ForwardBatc
 			}
 			v = ForwardWrite{ID: w.ID, At: w.At, Harness: w.Harness, Session: w.Session, Seat: w.Seat, Role: w.Role, AgentLabel: w.AgentLabel,
 				Tool: w.Tool, ToolUse: w.ToolUse, Path: w.Path, Op: w.Op}
+			seat = w.Seat
 		case store.OutboxHook:
 			h, err := s.store.HookFailureByID(it.ID)
 			if err != nil {
@@ -339,6 +374,7 @@ func (s *Service) buildBatch(node string, items []store.OutboxItem) (ForwardBatc
 				continue
 			}
 			v = ForwardHookFailure{ID: h.ID, At: h.At, Harness: h.Harness, Seat: h.Seat, AgentLabel: h.AgentLabel, Kind: h.Kind, Class: h.Class, Reason: h.Reason}
+			seat = h.Seat
 		case store.OutboxCreated:
 			c, err := s.store.CreatedPathByID(it.ID)
 			if err != nil {
@@ -347,7 +383,13 @@ func (s *Service) buildBatch(node string, items []store.OutboxItem) (ForwardBatc
 			}
 			v = ForwardCreated{ID: c.ID, At: c.At, Path: c.Path, Agent: c.Agent, Harness: c.Harness, Session: c.Session, Seat: c.Seat,
 				RunID: c.RunID, Source: c.Source}
+			seat = c.Seat
 		default:
+			used = append(used, it)
+			continue
+		}
+		if !manualSeat(seat) {
+			held = append(held, RecordRef{Kind: it.Kind, ID: it.ID, Seat: seat})
 			used = append(used, it)
 			continue
 		}
@@ -368,7 +410,7 @@ func (s *Service) buildBatch(node string, items []store.OutboxItem) (ForwardBatc
 		}
 		used = append(used, it)
 	}
-	return b, used
+	return b, used, held
 }
 
 // pullSnapshot fetches the Registry snapshot the other Conduit holds and keeps it as
@@ -444,11 +486,23 @@ type IngestResult struct {
 	Writes       int `json:"writes"`
 	Created      int `json:"created"`
 	HookFailures int `json:"hook_failures"`
+	// Refused lists the records not kept, each with why; the rest of the batch was.
+	Refused []IngestRefusal `json:"refused,omitempty"`
 }
 
-// Ingest stores a batch another machine forwarded. Every record must belong to a
-// manual seat (manual/...); the batch's node is stamped on each, so forwarded records
-// show in reports and never feed this machine's provenance.
+// IngestRefusal is one forwarded record the ingest did not keep.
+type IngestRefusal struct {
+	Kind   string `json:"kind"` // gate, write, created or hookfail
+	ID     string `json:"id"`
+	Seat   string `json:"seat"`
+	Reason string `json:"reason"`
+}
+
+// Ingest stores a batch another machine forwarded. Only records of a manual seat
+// (manual/...) are kept; any other record is refused on its own and listed in the
+// result, so one stray record (a hook run without CONDUIT_SEAT) cannot hold back the
+// machine's whole outbox. The batch's node is stamped on each record kept, so forwarded
+// records show in reports and never feed this machine's provenance.
 func (s *Service) Ingest(b ForwardBatch) (IngestResult, error) {
 	var res IngestResult
 	if s.store == nil {
@@ -460,30 +514,23 @@ func (s *Service) Ingest(b ForwardBatch) (IngestResult, error) {
 	if n := len(b.Events) + len(b.Writes) + len(b.Created) + len(b.HookFailures); n > maxBatchItems {
 		return res, fmt.Errorf("%w: at most %d records per batch, got %d", ErrBadRequest, maxBatchItems, n)
 	}
-	manual := func(seat string) bool {
-		return strings.HasPrefix(seat, ManualSeatPrefix) && len(seat) > len(ManualSeatPrefix)
+	keep := func(kind, id, seat string) bool {
+		reason := ""
+		switch {
+		case id == "":
+			reason = "no id"
+		case !manualSeat(seat):
+			reason = "not from a manual seat (" + ManualSeatPrefix + "...)"
+		default:
+			return true
+		}
+		res.Refused = append(res.Refused, IngestRefusal{Kind: kind, ID: s.text(id, 100), Seat: s.text(seat, 100), Reason: reason})
+		return false
 	}
 	for _, e := range b.Events {
-		if !manual(e.Seat) || e.ID == "" {
-			return res, fmt.Errorf("%w: forwarded event %q is not from a manual seat (%s...)", ErrBadRequest, e.ID, ManualSeatPrefix)
+		if !keep(store.OutboxGate, e.ID, e.Seat) {
+			continue
 		}
-	}
-	for _, w := range b.Writes {
-		if !manual(w.Seat) || w.ID == "" {
-			return res, fmt.Errorf("%w: forwarded write %q is not from a manual seat", ErrBadRequest, w.ID)
-		}
-	}
-	for _, c := range b.Created {
-		if !manual(c.Seat) || c.ID == "" {
-			return res, fmt.Errorf("%w: forwarded created path %q is not from a manual seat", ErrBadRequest, c.ID)
-		}
-	}
-	for _, h := range b.HookFailures {
-		if !manual(h.Seat) || h.ID == "" {
-			return res, fmt.Errorf("%w: forwarded hook failure %q is not from a manual seat", ErrBadRequest, h.ID)
-		}
-	}
-	for _, e := range b.Events {
 		err := s.store.UpsertForwarded(&store.GateEvent{ID: e.ID, At: e.At, Harness: s.text(e.Harness, 40), Session: s.text(e.Session, 200),
 			Agent: s.text(e.Agent, 200), AgentLabel: s.text(e.AgentLabel, 200), Tool: s.text(e.Tool, 100), Cwd: s.text(e.Cwd, 4000),
 			Command: s.text(e.Command, 4000), Tools: e.Tools, Registry: e.Registry, Unknown: e.Unknown, Effect: e.Effect, Tier: e.Tier,
@@ -495,6 +542,9 @@ func (s *Service) Ingest(b ForwardBatch) (IngestResult, error) {
 		res.Events++
 	}
 	for _, w := range b.Writes {
+		if !keep(store.OutboxWrite, w.ID, w.Seat) {
+			continue
+		}
 		if err := s.store.InsertHarnessWrite(&store.HarnessWrite{ID: w.ID, At: w.At, Harness: w.Harness, Session: w.Session, Seat: w.Seat,
 			Role: w.Role, AgentLabel: w.AgentLabel, Tool: w.Tool, ToolUse: w.ToolUse, Path: s.text(w.Path, 4000), Op: w.Op, Node: b.Node}); err != nil {
 			return res, err
@@ -502,6 +552,9 @@ func (s *Service) Ingest(b ForwardBatch) (IngestResult, error) {
 		res.Writes++
 	}
 	for _, c := range b.Created {
+		if !keep(store.OutboxCreated, c.ID, c.Seat) {
+			continue
+		}
 		if err := s.store.InsertCreatedPath(&store.CreatedPath{ID: c.ID, At: c.At, Path: s.text(c.Path, 4000), Agent: c.Agent, Harness: c.Harness,
 			Session: c.Session, Seat: c.Seat, RunID: c.RunID, Source: c.Source, Node: b.Node}); err != nil {
 			return res, err
@@ -509,6 +562,9 @@ func (s *Service) Ingest(b ForwardBatch) (IngestResult, error) {
 		res.Created++
 	}
 	for _, h := range b.HookFailures {
+		if !keep(store.OutboxHook, h.ID, h.Seat) {
+			continue
+		}
 		if _, err := s.store.InsertHookFailure(&store.HookFailure{ID: h.ID, At: h.At, Harness: s.text(h.Harness, 40), Seat: h.Seat,
 			AgentLabel: s.text(h.AgentLabel, 200), Kind: hookKind(h.Kind), Class: hookClass(h.Class), Reason: s.text(h.Reason, 200), Node: b.Node}); err != nil {
 			return res, err
