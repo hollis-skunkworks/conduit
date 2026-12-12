@@ -125,7 +125,7 @@ jobs:
         run: go test -count=1 -v -run 'TestSRT|TestGatewayRunConfines|TestCriticalRunWaits' ./internal/cmdrun/ ./internal/service/
   artifact:
     needs: check
-    uses: hollis-labs/substrate/.github/workflows/go-app-build.yml@19a90fcccc4a5a0add9458e86e0841806b389e3d
+    uses: hollis-labs/substrate/.github/workflows/go-app-build.yml@e450ffef1808fa3040ede50d758cd1190a7abab1
     with:
       app: conduit
       main_pkg: ./cmd/conduit
