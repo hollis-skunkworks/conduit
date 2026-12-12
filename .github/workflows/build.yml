@@ -22,7 +22,9 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.sum
+          # Off on the self-hosted build runners: they keep a local module/build cache, and on a cache miss the
+          # post-job cache save hung until the 20-minute job timeout (runs 48891794781, 48930038118), so no artifact.
+          cache: false
       - name: Modules and format
         run: |
           go mod verify
