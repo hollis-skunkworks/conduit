@@ -19,47 +19,68 @@ const worktreeScanBudget = 4000
 // file must point back at the worktree's .git. A .git file planted in a writable
 // directory cannot claim another repository's objects and refs.
 func LinkedWorktreeWrites(roots, skip []string) []string {
-	budget := worktreeScanBudget
-	seen := map[string]bool{}
 	var out []string
+	seen := map[string]bool{}
 	add := func(p string) {
 		if !seen[p] {
 			seen[p] = true
 			out = append(out, p)
 		}
 	}
-	check := func(dir string) bool {
-		budget--
-		gd, common, ok := linkedGitDir(dir)
-		if !ok {
-			return false
-		}
-		add(gd)
+	for _, wt := range scanGit(roots, skip).worktrees {
+		add(wt.gitdir)
 		for _, sub := range []string{"objects", "refs", "logs"} {
-			if fi, err := os.Stat(filepath.Join(common, sub)); err == nil && fi.IsDir() {
-				add(filepath.Join(common, sub))
+			if fi, err := os.Stat(filepath.Join(wt.common, sub)); err == nil && fi.IsDir() {
+				add(filepath.Join(wt.common, sub))
 			}
 		}
-		return true
 	}
+	return out
+}
+
+type wtInfo struct{ dir, gitdir, common string }
+
+type gitScanResult struct {
+	worktrees []wtInfo
+	clones    []string // directories holding a .git directory
+}
+
+// scanGit finds the repositories and registered linked worktrees at, or up to two
+// levels under, roots (within worktreeScanBudget).
+func scanGit(roots, skip []string) gitScanResult {
+	budget := worktreeScanBudget
+	var res gitScanResult
+	seen := map[string]bool{}
 	skipped := func(p string) bool {
 		for _, s := range skip {
 			if p == s {
 				return true
 			}
 		}
-		return p == "/" || p == "/tmp" || p == "/private/tmp" || p == os.TempDir()
+		for _, t := range tempRoots() {
+			if t != "" && p == filepath.Clean(t) {
+				return true
+			}
+		}
+		return p == "/"
 	}
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
-		if budget <= 0 {
+		if budget <= 0 || seen[dir] {
 			return
 		}
+		seen[dir] = true
+		budget--
 		if fi, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-			if fi.Mode().IsRegular() {
-				check(dir)
+			switch {
+			case fi.IsDir():
+				res.clones = append(res.clones, dir)
+			case fi.Mode().IsRegular():
+				if gd, common, ok := linkedGitDir(dir); ok {
+					res.worktrees = append(res.worktrees, wtInfo{dir: dir, gitdir: gd, common: common})
+				}
 			}
-			return // a repository or worktree: its inside holds no other worktree to look for
+			return // a repository or worktree: its inside holds no other one to look for
 		}
 		if depth == 0 {
 			return
@@ -75,7 +96,6 @@ func LinkedWorktreeWrites(roots, skip []string) []string {
 			if !e.IsDir() || e.Name() == "node_modules" {
 				continue
 			}
-			budget--
 			walk(filepath.Join(dir, e.Name()), depth-1)
 		}
 	}
@@ -89,7 +109,7 @@ func LinkedWorktreeWrites(roots, skip []string) []string {
 		}
 		walk(r, 2)
 	}
-	return out
+	return res
 }
 
 // linkedGitDir reads dir/.git ("gitdir: <path>") and returns the worktree's gitdir and
