@@ -388,8 +388,12 @@ Worker seats keep `workspace` / `workspace-net`. With `sandbox.dev_profile`, the
 
 On the hub: the Conduit API answers on `https://conduit.example.org` (Caddy, tailnet only, and only
 `/api/gateway/*` is routed). `POST /api/gateway/ingest` and `GET /api/gateway/registry-snapshot` need the scope
-`conduit.ingest`. Ingest accepts only seats that start with `manual/`, so a forwarding machine cannot pose as a planted
-seat. The Gatecrasher key is listed under `approvals.producers` as `conduit`.
+`conduit.ingest`. Ingest keeps only records whose seat starts with `manual/`, so a forwarding machine cannot pose as a
+planted seat. Any other record is refused on its own and listed in the answer (`refused`: kind, id, seat, reason); the
+rest of the batch is kept. The forwarding machine does not send such records at all: a hook run by hand without
+`CONDUIT_SEAT` records a seatless event, which `conduit sync` holds back and prints as `held gate <id>: ... kept here
+only` (also with `-q`). Held and refused records stay in the machine's own database; only their outbox entries go. The
+Gatecrasher key is listed under `approvals.producers` as `conduit`.
 
 ### Install
 

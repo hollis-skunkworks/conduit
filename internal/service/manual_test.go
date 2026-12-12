@@ -116,12 +116,130 @@ func TestForwardToAgentOS(t *testing.T) {
 
 func TestIngestOnlyManualSeats(t *testing.T) {
 	s := newSvc(t, WithGateway(GatewayConfig{Binary: "/c"}))
-	_, err := s.Ingest(ForwardBatch{Node: "x", Events: []ForwardEvent{{ID: "e1", Seat: "worker-engineer", At: time.Now()}}})
-	if err == nil || !strings.Contains(err.Error(), "manual") {
-		t.Fatalf("a planted seat must not be forwarded: %v", err)
+	now := time.Now()
+	res, err := s.Ingest(ForwardBatch{Node: "x",
+		Events: []ForwardEvent{
+			{ID: "e1", Seat: "worker-engineer", At: now}, // a planted seat
+			{ID: "e2", Seat: "", At: now},                // a hook run by hand without CONDUIT_SEAT
+			{ID: "e3", Seat: "manual/", At: now},         // no machine
+			{ID: "e4", Seat: "manual/x", At: now},
+		},
+		Writes:       []ForwardWrite{{ID: "w1", Seat: "worker-engineer", At: now}, {ID: "w2", Seat: "manual/x", At: now, Path: "/p"}},
+		Created:      []ForwardCreated{{ID: "c1", Seat: "", At: now}},
+		HookFailures: []ForwardHookFailure{{ID: "h1", Seat: "worker-engineer", At: now}, {ID: "", Seat: "manual/x", At: now}},
+	})
+	// one stray record no longer fails the batch: the manual records are kept, the rest refused one by one
+	if err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if res.Events != 1 || res.Writes != 1 || res.Created != 0 || res.HookFailures != 0 {
+		t.Errorf("kept %+v", res)
+	}
+	refused := map[string]string{}
+	for _, r := range res.Refused {
+		refused[r.Kind+":"+r.ID] = r.Reason
+	}
+	for _, k := range []string{"gate:e1", "gate:e2", "gate:e3", "write:w1", "created:c1", "hookfail:h1", "hookfail:"} {
+		if !strings.Contains(refused[k], "manual") && !strings.Contains(refused[k], "no id") {
+			t.Errorf("%s not refused: %+v", k, res.Refused)
+		}
+	}
+	if len(res.Refused) != 7 {
+		t.Errorf("refused %d, want 7: %+v", len(res.Refused), res.Refused)
+	}
+	// a refused record is not stored; the manual one is
+	for _, id := range []string{"e1", "e2", "e3"} {
+		if _, err := s.store.GateEvent(id); err == nil {
+			t.Errorf("refused event %s stored", id)
+		}
+	}
+	if e, err := s.store.GateEvent("e4"); err != nil || e.Node != "x" {
+		t.Errorf("manual event: %+v %v", e, err)
 	}
 	if _, err := s.Ingest(ForwardBatch{Node: "Bad Node"}); err == nil {
 		t.Fatal("bad node accepted")
+	}
+}
+
+// A hook run by hand on a forwarding machine (no CONDUIT_SEAT) records a seatless event. The
+// hub refuses it, and it used to fail every batch it was in, so nothing reached the hub.
+// The machine now holds it back (keeping it locally) and sends the rest, even to a hub
+// that still refuses a whole batch for one such record.
+func TestForwardHoldsSeatlessRecords(t *testing.T) {
+	server := newSvc(t, WithGateway(GatewayConfig{Binary: "/c"}))
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/gateway/ingest" {
+			w.WriteHeader(404)
+			return
+		}
+		var b ForwardBatch
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			w.WriteHeader(400)
+			return
+		}
+		for _, e := range b.Events { // the strict hub: one stray record fails the batch
+			if !strings.HasPrefix(e.Seat, ManualSeatPrefix) {
+				w.WriteHeader(400)
+				return
+			}
+		}
+		res, err := server.Ingest(b)
+		if err != nil {
+			w.WriteHeader(400)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+	defer ts.Close()
+	key := filepath.Join(t.TempDir(), "key")
+	_ = os.WriteFile(key, []byte("k"), 0o600)
+	laptop := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", SnapshotFile: filepath.Join(t.TempDir(), "s.json"),
+		Forward: &Forwarder{URL: ts.URL, KeyFile: key, Node: "test-laptop"}}))
+	dir := t.TempDir()
+	stray := claudeShell(t, "PreToolUse", "ls -la", dir, "s1", nil)
+	stray.Seat, stray.Role = "", "" // run by hand: no CONDUIT_SEAT
+	for _, c := range []*gateway.Call{manualCall(t, "PreToolUse", "ls", dir, "m1", nil), stray, manualCall(t, "PreToolUse", "pwd", dir, "m2", nil)} {
+		if _, err := laptop.Gate(context.Background(), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := laptop.Sync(context.Background())
+	if err != nil || res.PushError != "" || res.Left != 0 {
+		t.Fatalf("sync %+v %v", res, err)
+	}
+	if len(res.Held) != 1 || res.Held[0].Kind != "gate" || res.Held[0].Seat != "" {
+		t.Fatalf("held %+v", res.Held)
+	}
+	// the held record stays on the laptop
+	if e, gerr := laptop.store.GateEvent(res.Held[0].ID); gerr != nil || e.Command != "ls -la" {
+		t.Errorf("held event not kept locally: %+v %v", e, gerr)
+	}
+	rep, err := server.GateReport(time.Now().Add(-time.Hour), time.Now().Add(time.Minute), nil)
+	if err != nil || len(rep.Seats) != 1 || rep.Seats[0].Seat != "manual/test-laptop" || rep.Seats[0].Actions["allow"] != 2 {
+		t.Fatalf("hub report %+v %v", rep, err)
+	}
+	// nothing is sent again
+	if res2, _ := laptop.Sync(context.Background()); res2.Sent != 0 || len(res2.Held) != 0 {
+		t.Errorf("second sync %+v", res2)
+	}
+}
+
+// The hub's per-record refusals reach the sync result.
+func TestForwardReportsRefused(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(IngestResult{Refused: []IngestRefusal{{Kind: "gate", ID: "x1", Reason: "not from a manual seat"}}})
+	}))
+	defer ts.Close()
+	key := filepath.Join(t.TempDir(), "key")
+	_ = os.WriteFile(key, []byte("k"), 0o600)
+	laptop := newSvc(t, WithGateway(GatewayConfig{Binary: "/c", SnapshotFile: filepath.Join(t.TempDir(), "s.json"),
+		Forward: &Forwarder{URL: ts.URL, KeyFile: key, Node: "test-laptop"}}))
+	if _, err := laptop.Gate(context.Background(), manualCall(t, "PreToolUse", "ls", t.TempDir(), "r1", nil)); err != nil {
+		t.Fatal(err)
+	}
+	res, _ := laptop.Sync(context.Background())
+	if res.PushError != "" || res.Left != 0 || len(res.Refused) != 1 || res.Refused[0].ID != "x1" {
+		t.Fatalf("sync %+v", res)
 	}
 }
 

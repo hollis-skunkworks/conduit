@@ -11,6 +11,11 @@ section before running the repository release script. No releases are tagged yet
 
 ### Fixed
 
+- One record that is not from a `manual/` seat no longer blocks a forwarding machine's whole outbox. A hook run by
+  hand without `CONDUIT_SEAT` recorded a seatless event; the hub's ingest refused every batch it was in with HTTP 400,
+  so no record reached the hub. Ingest now refuses such records one by one (listed under `refused` in its answer) and
+  keeps the rest, and `conduit sync` holds them back and prints them (`held ...`, also with `-q`). They stay in the
+  machine's own database.
 - The cli hook no longer panics on compound commands (`for`/`while`/`if` loops, alone or inside `ssh '...'`):
   segments with no argv were sliced with `Argv[1:]` ("slice bounds out of range [1:0]"), which blocked the command.
   `Segment.Args()` is nil-safe and every caller uses it. An internal error while deciding a call is now recorded and
