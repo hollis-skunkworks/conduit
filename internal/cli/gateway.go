@@ -379,6 +379,16 @@ func (c *cmd) sync(args []string) int {
 			fmt.Fprintf(c.out, "registry snapshot: %s\n", res.FetchError)
 		}
 	}
+	// Records not sent or not kept are always printed, -q too: they stay in this
+	// machine's database only.
+	if !*asJSON {
+		for _, h := range res.Held {
+			fmt.Fprintf(c.out, "held %s %s: seat %q is not a manual seat, kept here only\n", h.Kind, h.ID, h.Seat)
+		}
+		for _, r := range res.Refused {
+			fmt.Fprintf(c.out, "refused by the hub %s %s: %s, kept here only\n", r.Kind, r.ID, r.Reason)
+		}
+	}
 	if rs := res.RunSlots; rs != nil && !*asJSON {
 		switch {
 		case rs.Error != "":
