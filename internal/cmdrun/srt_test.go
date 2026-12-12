@@ -139,3 +139,19 @@ func TestSRTNetworkAllowlist(t *testing.T) {
 		t.Error("HTTPS reached a domain off the allowlist")
 	}
 }
+
+// TestSRTDevScratchAndSockets: a dev-profile run gets its own scratch directory as TMPDIR
+// and may serve a Unix socket there, as deep as a Go test's t.TempDir puts one (a socket
+// path must fit in 104 bytes on macOS).
+func TestSRTDevScratchAndSockets(t *testing.T) {
+	srtOrSkip(t)
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	ws := t.TempDir()
+	r := srtRun(t, ws, SandboxDev, `case "$TMPDIR" in /tmp/c*|*conduit-srt-*) ;; *) echo "TMPDIR=$TMPDIR"; exit 3;; esac; `+
+		`python3 -c 'import os,socket; d=os.path.join(os.environ["TMPDIR"],"TestServeRefusesAnOtherWritableSocketUnlessEnforcing1846288516","001",".listen-2603322545"); os.makedirs(d); p=os.path.join(d,"s"); s=socket.socket(socket.AF_UNIX); s.bind(p); s.listen(1); c=socket.socket(socket.AF_UNIX); c.connect(p); print("served")'`)
+	if r.ExitCode != 0 || !strings.Contains(string(r.Stdout), "served") {
+		t.Fatalf("exit %d stdout %q stderr %q", r.ExitCode, r.Stdout, lastN(string(r.Stderr), 400))
+	}
+}

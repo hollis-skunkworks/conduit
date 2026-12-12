@@ -70,6 +70,10 @@ type Decision struct {
 	// statements, and which of them need approval. The line is refused without asking
 	// anyone, so the agent can run the rest without waiting (CW-20261201-0037).
 	Split []Statement `json:"split,omitempty"`
+	// RunAlone are segments an owner rule runs outside the sandbox (sandbox: none) that this
+	// line confines anyway, because other segments in it must stay confined. Run on their
+	// own they run unconfined; inside the sandbox they usually fail (~/.ssh, the Keychain).
+	RunAlone []string `json:"run_alone,omitempty"`
 }
 
 // SegmentDecision is one simple command's evaluation.
@@ -197,6 +201,12 @@ func Decide(p *cmdparse.Parsed, d policy.Decision, views []registry.SegmentView)
 		profile = cmdrun.Stricter(profile, d.Sandbox)
 	}
 	out.Tier = tier
+	// How per-segment sandbox needs combine: a line runs unconfined only when every segment
+	// is unconfined on its own terms, that is a known local read (ground by its own
+	// effect) or a command an owner rule allows with sandbox: none. One segment that needs
+	// confinement (a write, a build, an unknown program, an unattested construct) confines
+	// the whole line; the owner-rule segments are then named (RunAlone, see MarkRunAlone)
+	// so the agent can run them alone instead of watching them fail inside the sandbox.
 	switch tier {
 	case Ground:
 		out.Action = Allow
@@ -221,6 +231,20 @@ func Decide(p *cmdparse.Parsed, d policy.Decision, views []registry.SegmentView)
 		out.Split = splitStatements(out.Segments)
 	}
 	return out
+}
+
+// MarkRunAlone names the owner-rule (sandbox: none) segments of a line that still runs
+// confined. Call it on the final decision (after dev-profile and record-mode changes).
+func MarkRunAlone(d *Decision, unconfined []string) {
+	d.RunAlone = nil
+	if d.Sandbox == "" || d.Sandbox == cmdrun.SandboxNone || (d.Action != Sandbox && d.Action != Approve) {
+		return
+	}
+	for _, raw := range unconfined {
+		if t := strings.TrimRight(oneLine(raw), " ;&|"); !slices.Contains(d.RunAlone, t) {
+			d.RunAlone = append(d.RunAlone, t)
+		}
+	}
 }
 
 // splitStatements returns the top-level statements of a line when it has more than
