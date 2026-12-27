@@ -48,8 +48,11 @@ import (
 //	      dev_ssh_hosts: []      # ssh to these hosts runs outside the sandbox (fleet hosts); other ssh stays confined
 //	      escalate: false        # a sandbox refusal files an approval to re-run with the narrowest wider profile
 type Gateway struct {
-	PolicyFile   string          `json:"policy_file"`
-	Critical     string          `json:"critical"`
+	PolicyFile string `json:"policy_file"`
+	Critical   string `json:"critical"`
+	// Unconfined (auth-off window, owner decision 2026-12-27, tesseract 01MAVFTAABKSTCPCFSKKBEDWHJ): every command the hard floor does not deny runs
+	// without a sandbox or an approval, and is still recorded.
+	Unconfined   bool            `json:"unconfined"`
 	ApprovalWait string          `json:"approval_wait"`
 	Registry     GatewayRegistry `json:"registry"`
 	// MaxApprovals caps the distinct approvals one harness session may request in 30

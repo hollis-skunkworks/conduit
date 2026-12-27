@@ -83,9 +83,12 @@ type GatewayConfig struct {
 	// Node names this machine in Gatecrasher's run-slot view (default: forward.node, else the
 	// host name).
 	Node     string
-	Critical string        // approve (default when Gatecrasher is configured), record, ask or deny
-	Binary   string        // the conduit binary rewrites invoke
-	Wait     time.Duration // how long a critical run waits for the owner inside the agent's call (default 9m)
+	Critical string // approve (default when Gatecrasher is configured), record, ask or deny
+	// Unconfined runs everything the hard floor does not deny, without a sandbox or approval,
+	// and records it (owner decision 2026-12-27, tesseract 01MAVFTAABKSTCPCFSKKBEDWHJ).
+	Unconfined bool
+	Binary     string        // the conduit binary rewrites invoke
+	Wait       time.Duration // how long a critical run waits for the owner inside the agent's call (default 9m)
 	// Advisor attaches messages or narrow rewrites to a decision (nil: none).
 	Advisor gateway.Advisor
 	// Deliver sends feedback by another channel (nil: everything goes in the hook reply).
@@ -177,6 +180,9 @@ func (s *Service) GateCheck(cmd string) (*cmdparse.Parsed, gateway.Decision) {
 			devProfile(p, &out)
 			devSSH(p, &out, g.DevSSHHosts)
 		}
+		if g.Unconfined {
+			runUnconfined(&out)
+		}
 		gateway.MarkRunAlone(&out, d.Unconfined)
 		return nil
 	})
@@ -216,6 +222,22 @@ func recordCritical(d *gateway.Decision) {
 		d.Action, d.Sandbox = gateway.Allow, ""
 	}
 	d.Reasons = append(d.Reasons, CriticalRecordedReason)
+}
+
+// UnconfinedReason marks a decision that conduit.gateway.unconfined let run as is.
+const UnconfinedReason = "auth-off: run unconfined and recorded instead of sandboxed or held (conduit.gateway.unconfined, owner decision 2026-12-27, tesseract 01MAVFTAABKSTCPCFSKKBEDWHJ)"
+
+// runUnconfined turns every decision except a deny (the hard floor) into a recorded, unsandboxed run.
+func runUnconfined(d *gateway.Decision) {
+	if d.Action == gateway.Deny {
+		return
+	}
+	if d.Action == gateway.Allow && d.Sandbox == "" {
+		return
+	}
+	d.Split = nil
+	d.Action, d.Sandbox = gateway.Allow, ""
+	d.Reasons = append(d.Reasons, UnconfinedReason)
 }
 
 // approveRoute reports whether a decision that still needs approval goes to Gatecrasher.
